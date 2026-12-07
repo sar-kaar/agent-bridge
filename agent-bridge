@@ -13,8 +13,9 @@ case "${1:-status}" in
 import json,sys; p=sys.argv[1]; m=json.load(open(p)); m["key"]=sys.argv[2]; json.dump(m,open(p,"w"),indent=2)
 PY
             echo "keyed copy for 'Load unpacked': $UNP";;
-  build)    "$D/build-crx";;
+  build)    "$D/build-crx"; "$0" build-xpi;;
+  build-xpi) mkdir -p "$D/dist"; rm -f "$D/dist/agent-bridge-firefox.xpi"; (cd "$D/extension-firefox" && zip -qr -X "$D/dist/agent-bridge-firefox.xpi" .) && echo "built $D/dist/agent-bridge-firefox.xpi";;
   update)   node "$D/mcp.mjs" update;;
   pair)     for dir in ~/.config/BraveSoftware/Brave-Browser ~/.config/chromium ~/.config/google-chrome ~/.config/microsoft-edge ~/.config/vivaldi ~/.config/opera ~/.config/agent-browser-profile; do [ -d "$dir" ] && mkdir -p "$dir/NativeMessagingHosts" && cp "$CFG/com.agentbridge.pair.json" "$dir/NativeMessagingHosts/" && echo "auto-pair enabled for $dir"; done;;
-  *) echo "usage: agent-bridge [status|pair|build|update|unpacked|token|logs|restart|ext-path]"; exit 2;;
+  *) echo "usage: agent-bridge [status|pair|build|build-xpi|update|unpacked|token|logs|restart|ext-path]"; exit 2;;
 esac

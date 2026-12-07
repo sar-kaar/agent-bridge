@@ -43,7 +43,7 @@ wss.on('connection', (ws, req) => {
       if (m.type !== 'hello' || !tokenOk(m.token)) { log('rejected: bad token', origin || 'local'); ws.close(4001, 'bad token'); return; }
       clearTimeout(authTimer);
       if (m.role === 'extension') {
-        if (!origin) { ws.close(4003, 'extension must have extension origin'); return; }
+        if (!origin && m.via !== 'native-relay') { ws.close(4003, 'extension must have extension origin'); return; }   // relay = Firefox/Tor Browser via native messaging
         role = 'extension'; bid = String(m.browser?.id || crypto.randomUUID().slice(0, 8));
         const old = browsers.get(bid); if (old && old.ws !== ws) old.ws.close(4000, 'replaced');
         browsers.set(bid, { ws, info: { ...m.browser, id: bid, connectedAt: new Date().toISOString() } });

@@ -6,6 +6,7 @@
   const TEXT_TAGS = new Set(['P', 'LI', 'TD', 'TH', 'DT', 'DD', 'BLOCKQUOTE', 'PRE', 'FIGCAPTION', 'CAPTION', 'LEGEND']);
   const clean = (s, n = 100) => (s || '').replace(/\s+/g, ' ').trim().slice(0, n);
   const refs = () => (globalThis.__agentRefs ||= [null]);
+  const RT = (typeof browser !== 'undefined' && browser.runtime) ? browser.runtime : chrome.runtime;   // Firefox | Chrome
 
   function visible(el) {
     if (!el.getBoundingClientRect) return false;
@@ -316,7 +317,7 @@
       const target = (e) => { const p = e.composedPath(); if (p.includes(host)) return null; return p.find(n => n.nodeType === 1) || null; };
       const move = (e) => { if (!e.isTrusted) return; const el = target(e); if (!el) return; const r = el.getBoundingClientRect(); Object.assign(box.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }); };
       const block = (e) => { if (!e.isTrusted || !target(e)) return; e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); };
-      const done = (payload) => { removeEventListener('mousemove', move, true); for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) removeEventListener(t, block, true); removeEventListener('click', click, true); host.remove(); chrome.runtime.sendMessage({ type: 'picked', pickId, ...payload }); };
+      const done = (payload) => { removeEventListener('mousemove', move, true); for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) removeEventListener(t, block, true); removeEventListener('click', click, true); host.remove(); RT.sendMessage({ type: 'picked', pickId, ...payload }); };
       const click = (e) => {
         if (!e.isTrusted) return; const el = target(e); if (!el) return;
         e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
@@ -334,7 +335,7 @@
       W[id]?.disconnect();
       const check = () => OPS.check({ text, textGone, selector, selectorGone });
       if (check()) return { hit: true };
-      const mo = new MutationObserver(() => { if (check()) { mo.disconnect(); delete W[id]; chrome.runtime.sendMessage({ type: 'watch-hit', id, detail: { url: location.href } }); } });
+      const mo = new MutationObserver(() => { if (check()) { mo.disconnect(); delete W[id]; RT.sendMessage({ type: 'watch-hit', id, detail: { url: location.href } }); } });
       mo.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
       W[id] = mo; return { hit: false };
     },
@@ -346,6 +347,93 @@
     },
     storageLoad({ items = [], kind = 'local' }) { const st = kind === 'session' ? sessionStorage : localStorage; items.forEach(i => st.setItem(i.name, i.value)); return { ok: true, count: items.length }; },
     selectorOf(a) { const el = resolve(a); return { selector: cssPath(el), label: label(el) }; },
+    // ---- input without a debugger (Firefox / Tor Browser). Chrome uses trusted CDP input instead. ----
+    synthClick(a) {
+      const el = resolve(a); el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      const r = el.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const o = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: a.button === 'right' ? 2 : a.button === 'middle' ? 1 : 0, view: window,
+        ctrlKey: !!a.modifiers?.includes('Control'), shiftKey: !!a.modifiers?.includes('Shift'), altKey: !!a.modifiers?.includes('Alt'), metaKey: !!a.modifiers?.includes('Meta') };
+      const P = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+      for (const t of ['pointerover', 'pointerenter']) el.dispatchEvent(new P(t, o));
+      el.dispatchEvent(new MouseEvent('mouseover', o));
+      el.dispatchEvent(new P('pointerdown', o)); el.dispatchEvent(new MouseEvent('mousedown', o));
+      if (typeof el.focus === 'function') el.focus();
+      el.dispatchEvent(new P('pointerup', o)); el.dispatchEvent(new MouseEvent('mouseup', o));
+      if (o.button === 2) el.dispatchEvent(new MouseEvent('contextmenu', o)); else el.click();
+      if (a.double) { el.click(); el.dispatchEvent(new MouseEvent('dblclick', o)); }
+      return { tag: el.tagName, label: label(el) };
+    },
+    synthHover(a) {
+      const el = resolve(a); el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = el.getBoundingClientRect(); const o = { bubbles: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
+      const P = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+      for (const t of ['pointerover', 'pointerenter', 'pointermove']) el.dispatchEvent(new P(t, o));
+      for (const t of ['mouseover', 'mouseenter', 'mousemove']) el.dispatchEvent(new MouseEvent(t, o));
+      return { tag: el.tagName, label: label(el) };
+    },
+    fill(a) {
+      let el = (a.ref !== undefined || a.selector || a.text) ? resolve(a) : document.activeElement;
+      if (el?.tagName === 'LABEL' && el.control) el = el.control;
+      if (!el || el === document.body) throw new Error('no target and nothing focused');
+      el.scrollIntoView({ block: 'center', behavior: 'instant' }); el.focus();
+      const text = String(a.value ?? '');
+      if (el.isContentEditable) {
+        if (a.clear !== false) { const rg = document.createRange(); rg.selectNodeContents(el); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg); }
+        if (!document.execCommand('insertText', false, text)) el.textContent = (a.clear !== false ? '' : el.textContent) + text;
+      } else {
+        if (a.clear !== false && typeof el.select === 'function') el.select();
+        const ok = document.execCommand('insertText', false, text);
+        if (!ok || (a.clear !== false && el.value !== text && !String(el.value ?? '').endsWith(text))) {
+          const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const set = Object.getOwnPropertyDescriptor(proto, 'value').set;
+          set.call(el, a.clear !== false ? text : el.value + text);
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        }
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return { tag: el.tagName, label: label(el), value: el.type === 'password' ? '•••' : clean(el.value ?? el.textContent, 120) };
+    },
+    key({ key = 'Enter', repeat = 1 }) {
+      const parts = key.split('+'); const k = parts.pop(); const mod = (m) => parts.includes(m);
+      for (let i = 0; i < repeat; i++) {
+        const el = document.activeElement || document.body;
+        const o = { key: k, code: k.length === 1 ? 'Key' + k.toUpperCase() : k, bubbles: true, cancelable: true, composed: true, ctrlKey: mod('Control'), shiftKey: mod('Shift'), altKey: mod('Alt'), metaKey: mod('Meta') };
+        const go = el.dispatchEvent(new KeyboardEvent('keydown', o));
+        if (k.length === 1 && !o.ctrlKey && !o.metaKey) { el.dispatchEvent(new KeyboardEvent('keypress', o)); if (go) document.execCommand('insertText', false, k); }
+        if (go && k === 'Enter' && el.form && el.tagName === 'INPUT') { if (el.form.requestSubmit) el.form.requestSubmit(); else el.form.submit(); }
+        if (go && k === 'Tab') { const f = deepAll(document, 'a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])').filter(visible); const n = f[(f.indexOf(el) + (o.shiftKey ? -1 : 1) + f.length) % f.length]; n?.focus(); }
+        if (go && k === 'Escape') el.blur?.();
+        el.dispatchEvent(new KeyboardEvent('keyup', o));
+      }
+      return { key, focused: describe(document.activeElement || document.body, addRef(document.activeElement || document.body)) };
+    },
+    pageEval({ expression, fn, ref, selector, text }) {
+      // Firefox: run in the PAGE's JS world through the Xray wrapper; fall back to the isolated world.
+      const el = (ref !== undefined || selector || text) ? resolve({ ref, selector, text }) : null;
+      const src = fn ? `(${fn})` : `(el) => (${expression})`;
+      const W = window.wrappedJSObject;
+      const toPlain = (v) => { try { return v === undefined ? 'undefined' : JSON.parse(JSON.stringify(v)); } catch { return String(v); } };
+      const run = async (f) => toPlain(await f);
+      if (W && typeof W.eval === 'function') {
+        try { const f = W.eval(src); return run(el ? f(el.wrappedJSObject || el) : f()); } catch (e) { if (!/content security|CSP|call to eval/i.test(String(e))) throw e; }
+      }
+      return run((0, eval)(src)(el));   // CSP-blocked page eval: isolated world (DOM access, no page variables)
+    },
+    async pageFetch({ url, method = 'GET', headers = {}, body, credentials = 'include', maxChars = 30000 }) {
+      const f = typeof content !== 'undefined' && content.fetch ? content.fetch.bind(content) : fetch;   // content.fetch = page origin in Firefox
+      const r = await f(url, { method, headers, body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body)), credentials });
+      const t = await r.text(); const h = {}; r.headers.forEach((v, k) => { h[k] = v; });
+      return { status: r.status, url: r.url, headers: h, body: t.length > maxChars ? t.slice(0, maxChars) + `\n…(${t.length} chars)` : t };
+    },
+    dialogs({ mode = 'accept', promptText = '' }) {
+      // Firefox: replace alert/confirm/prompt in the page so they never block the agent; log what they said.
+      const W = window.wrappedJSObject; if (!W || typeof exportFunction !== 'function') return { ok: false };
+      const log = (globalThis.__agentDialogs ||= []);
+      const mk = (type) => exportFunction((msg) => { log.push({ type, message: String(msg ?? ''), t: Date.now() }); return type === 'confirm' ? mode === 'accept' : type === 'prompt' ? (mode === 'accept' ? promptText : null) : undefined; }, W);
+      W.alert = mk('alert'); W.confirm = mk('confirm'); W.prompt = mk('prompt');
+      return { ok: true };
+    },
+    dialogLog({ clear }) { const l = (globalThis.__agentDialogs ||= []); const out = l.slice(); if (clear) l.length = 0; return out; },
     iframeRect({ url }) {
       const f = deepAll(document, 'iframe').find(f => f.src === url || (url && f.src && url.startsWith(f.src)));
       if (!f) return null; const r = f.getBoundingClientRect(); const cs = getComputedStyle(f);
@@ -354,6 +442,7 @@
   };
   globalThis.__agentOp = (op, a = {}) => {
     const f = OPS[op]; if (!f) return { __error: `unknown page op ${op}` };
-    try { return { __ok: f(a) }; } catch (e) { return { __error: String(e.message || e) }; }
+    try { const v = f(a); return v && typeof v.then === 'function' ? v.then(x => ({ __ok: x }), e => ({ __error: String(e?.message || e) })) : { __ok: v }; }
+    catch (e) { return { __error: String(e.message || e) }; }
   };
 })();

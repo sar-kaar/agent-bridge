@@ -52,6 +52,18 @@ systemctl --user enable --now agent-bridge.socket
 [ $WANT_BROWSER = 1 ] && systemctl --user enable --now agent-browser.socket
 [ $WANT_TOR = 1 ] && systemctl --user enable --now agent-browser-tor.socket
 
+say "Registering the native relay for Firefox / Tor Browser"
+printf '#!/bin/sh\nexec "%s" "%s"\n' "$NODE" "$KIT/native-relay.mjs" > "$CFG/native-relay.sh"
+chmod 700 "$CFG/native-relay.sh"
+# Firefox: ~/.mozilla. Tor Browser looks in its own data dir: <tor-browser>/Browser/TorBrowser/Data/Browser/.mozilla
+for b in "$HOME" "$HOME"/.local/share/torbrowser/tbb/*/tor-browser/Browser/TorBrowser/Data/Browser "$HOME"/tor-browser*/Browser/TorBrowser/Data/Browser "$HOME"/.tor-browser/TorBrowser/Data/Browser; do
+  [ -d "$b" ] || continue; d="$b/.mozilla"
+  mkdir -p "$d/native-messaging-hosts"
+  printf '{"name":"com.agentbridge.relay","description":"Agent Bridge relay","path":"%s","type":"stdio","allowed_extensions":["agent-bridge@localhost"]}\n' "$CFG/native-relay.sh" > "$d/native-messaging-hosts/com.agentbridge.relay.json"
+  echo "   relay registered in $d"
+done
+command -v zip >/dev/null && "$KIT/agent-bridge" build-xpi
+
 say "Enabling zero-touch pairing for installed browsers"
 "$KIT/agent-bridge" pair || true
 

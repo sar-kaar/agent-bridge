@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Agent Bridge</title>
+<style>
+  body { margin: 0; width: 360px; font: 13px system-ui, sans-serif; color: #111; }
+  header { display: flex; align-items: center; gap: 8px; padding: 10px; border-bottom: 1px solid #e5e7eb; }
+  header h1 { font-size: 14px; margin: 0; flex: 1; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #dc2626; } .dot.on { background: #16a34a; }
+  #stop { background: #dc2626; color: #fff; border: 0; border-radius: 6px; padding: 7px 12px; font-weight: 800; cursor: pointer; }
+  #stop.resume { background: #16a34a; }
+  section { padding: 8px 10px; border-bottom: 1px solid #f3f4f6; }
+  h2 { font-size: 11px; text-transform: uppercase; color: #6b7280; margin: 0 0 6px; letter-spacing: .5px; }
+  .card { border: 2px solid #d97706; border-radius: 8px; padding: 6px; margin-bottom: 6px; background: #fffbeb; }
+  .row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  button { padding: 5px 9px; border-radius: 6px; border: 1px solid #d1d5db; background: #fff; cursor: pointer; font: 600 12px system-ui; }
+  button.pri { background: #7c3aed; color: #fff; border-color: #7c3aed; }
+  #log { max-height: 160px; overflow: auto; font: 11px/1.4 monospace; }
+  .err { color: #b91c1c; } .mut { color: #6b7280; font-size: 11px; }
+  label { display: flex; gap: 6px; align-items: center; margin: 4px 0; } select, input[type=text], textarea { width: 100%; box-sizing: border-box; font: 12px system-ui; }
+</style></head>
+<body>
+  <header><span id="dot" class="dot"></span><h1>Agent Bridge <span id="ver" class="mut"></span></h1><button id="stop">STOP</button></header>
+  <section><div id="status" class="mut"></div></section>
+  <section id="pendSec" hidden><h2>Waiting for you</h2><div id="pending"></div></section>
+  <section><h2>This tab</h2><div id="tabState" class="mut"></div><div class="row"><button id="share" class="pri">Share this tab with agents</button></div>
+    <div id="tabs" class="mut" style="margin-top:6px"></div></section>
+  <section><h2>Tools agents can use here (<span id="ntools"></span>)</h2><div id="tools" class="mut"></div>
+    <div class="mut" style="margin-top:4px">Chromium-only (need DevTools): network capture/replay/fuzz, file upload, video, emulation, sessions, PDF. Use browser_launch {kind:"tor"} for those over Tor.</div></section>
+  <section><h2>Activity</h2><div id="log"></div></section>
+  <section><h2>Settings</h2>
+    <label>Ask me before <select id="approvalMode"><option value="risky">risky actions (submit, pay, send, delete, POST…)</option><option value="all">every action</option><option value="off">nothing</option></select></label>
+    <label><input type="checkbox" id="allowAll"> Agents may control ALL tabs (not only shared ones)</label>
+    <label>Name shown to agents <input type="text" id="label" placeholder="e.g. Tor Browser"></label>
+  </section>
+<script src="popup.js"></script>
+</body></html>

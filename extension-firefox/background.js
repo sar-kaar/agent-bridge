@@ -1,0 +1,357 @@
+// Agent Bridge for Firefox / Tor Browser (MV2).
+// Transport: native messaging to native-relay.mjs, which talks to the hub on 127.0.0.1 and holds the token.
+// Firefox has no chrome.debugger, so input is synthesized in the page (page.js) instead of trusted CDP input.
+'use strict';
+const VERSION = browser.runtime.getManifest().version;
+const RELAY = 'com.agentbridge.relay';
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const DEFAULTS = { label: '', allowAllTabs: false, approvalMode: 'risky', browserId: '' };
+const cfg = () => browser.storage.local.get(DEFAULTS);
+
+// ------------------------------------------------------------------ connection
+let port = null, connected = false, lastError = 'starting', host = 'Firefox', backoff = 1000;
+function badge(text, color = '#7c3aed') { browser.browserAction.setBadgeText({ text }); browser.browserAction.setBadgeBackgroundColor({ color }); }
+function refreshBadge() {
+  if (MC.stopped) badge('STOP', '#b91c1c'); else if (MC.pending.size) badge('?', '#d97706');
+  else if (connected) badge('ON', '#16a34a'); else badge('OFF', '#6b7280');
+}
+function connect() {
+  try { port = browser.runtime.connectNative(RELAY); } catch (e) { lastError = String(e.message || e); return retry(); }
+  port.onMessage.addListener(onRelay);
+  port.onDisconnect.addListener((p) => {
+    connected = false; port = null;
+    lastError = p.error?.message || 'relay stopped';
+    if (/No such native application|not found/i.test(lastError)) lastError = 'relay not found: run ./install.sh in ~/tools/agent-bridge, then wait up to 30 s (it retries by itself)';
+    refreshBadge(); retry();
+  });
+}
+function retry() { setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 30000); }
+const send = (m) => { try { port?.postMessage(m); } catch { /* port gone */ } };
+
+async function onRelay(m) {
+  if (m.type === 'relay-open') {
+    host = m.host || host; backoff = 1000;
+    const c = await cfg();
+    let id = c.browserId; if (!id) { id = Math.random().toString(16).slice(2, 10); await browser.storage.local.set({ browserId: id }); }
+    const bi = await browser.runtime.getBrowserInfo();
+    send({ type: 'hello', browser: { id, name: host, label: c.label, version: bi.version, extVersion: VERSION, engine: 'firefox' } });
+    return;
+  }
+  if (m.type === 'relay-closed') { connected = false; lastError = m.code === 4001 ? 'hub rejected the token' : 'hub not reachable (agent-bridge.socket off?)'; refreshBadge(); return; }
+  if (m.type === 'welcome') { connected = true; lastError = ''; refreshBadge(); return; }
+  if (m.type === 'ping') { send({ type: 'pong' }); return; }
+  if (m.id === undefined || !m.op) return;
+  const params = m.params || {};
+  try {
+    const h = HANDLERS[m.op];
+    if (!h) throw new Error(`"${m.op}" is not available in ${host}: it needs the Chrome DevTools protocol. For full features over Tor use browser_launch {kind:"tor"} (Chromium over Tor).`);
+    const note = await gate(m.op, params);
+    let result = await h(params);
+    if (note) result = typeof result === 'string' ? result + note : result;
+    if (!QUIET.has(m.op)) mcLog(`${m.op} ${JSON.stringify(params).slice(0, 120)}`);
+    send({ id: m.id, result });
+  } catch (e) {
+    if (!QUIET.has(m.op)) mcLog(`${m.op} ✗ ${String(e?.message || e).slice(0, 160)}`, false);
+    send({ id: m.id, error: String(e?.message || e) });
+  }
+}
+const QUIET = new Set(['profile_info', 'wait', 'mc_state']);
+
+// ------------------------------------------------------------------ which tabs agents may touch
+const agentTabs = new Set();            // opened by agents or shared by the user from the popup
+browser.tabs.onRemoved.addListener((id) => { agentTabs.delete(id); if (lastTabId === id) lastTabId = null; });
+let lastTabId = null;
+async function allowed(tab) { return agentTabs.has(tab.id) || (await cfg()).allowAllTabs; }
+async function visibleTabs() { const all = await browser.tabs.query({}); const c = await cfg(); return all.filter(t => c.allowAllTabs || agentTabs.has(t.id)); }
+async function resolveTab(tabId) {
+  if (tabId !== undefined && tabId !== null) {
+    const t = await browser.tabs.get(tabId).catch(() => null);
+    if (!t) throw new Error(`no tab ${tabId}`);
+    if (!(await allowed(t))) throw new Error(`tab ${tabId} is not shared with agents (the user can share it from the Agent Bridge button)`);
+    lastTabId = t.id; return t;
+  }
+  if (lastTabId !== null) { const t = await browser.tabs.get(lastTabId).catch(() => null); if (t) return t; }
+  const ts = await visibleTabs();
+  if (!ts.length) throw new Error('no agent tabs yet: use tab_new');
+  const t = ts.find(x => x.active) || ts[ts.length - 1]; lastTabId = t.id; return t;
+}
+const tabInfo = (t) => ({ tabId: t.id, title: t.title, url: t.url, active: t.active, windowId: t.windowId, status: t.status, private: t.incognito });
+function waitLoad(tabId, timeoutMs = 30000) {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(to); browser.tabs.onUpdated.removeListener(l); resolve(); };
+    const l = (id, ch) => { if (id === tabId && ch.status === 'complete') done(); };
+    const to = setTimeout(done, timeoutMs);
+    browser.tabs.onUpdated.addListener(l);
+    browser.tabs.get(tabId).then(t => { if (t.status === 'complete' && !/^about:blank$/.test(t.url)) { /* may already be done */ } }).catch(done);
+  });
+}
+
+// ------------------------------------------------------------------ page engine (shared page.js)
+const PRIV = /^(about:|moz-extension:|view-source:|resource:|chrome:)/;
+async function inPage(tab, op, args = {}, frameId) {
+  if (PRIV.test(tab.url || '')) throw new Error(`cannot script browser page ${tab.url}; navigate somewhere first`);
+  const where = frameId ? { frameId } : {};
+  await browser.tabs.executeScript(tab.id, { file: '/page.js', ...where, runAt: 'document_idle' });
+  const code = `(async () => { const r = globalThis.__agentOp(${JSON.stringify(op)}, ${JSON.stringify(args)}); return r && typeof r.then === 'function' ? await r : r; })()`;
+  const [res] = await browser.tabs.executeScript(tab.id, { code, ...where, runAt: 'document_idle' });
+  if (!res) throw new Error('page did not answer (navigating, or frame gone?)');
+  if (res.__error) throw new Error(res.__error);
+  return res.__ok;
+}
+const tgt = (a) => ({ ref: a.ref, selector: a.selector, text: a.label });
+const hasTarget = (a) => a.ref !== undefined || !!a.selector || !!a.label;
+const trunc = (s, n) => (s.length > n ? s.slice(0, n) + `\n…(truncated, ${s.length} chars)` : s);
+async function settle(tabId, ms = 400) { await sleep(ms); const t = await browser.tabs.get(tabId).catch(() => null); if (t?.status === 'loading') await waitLoad(tabId, 15000); }
+
+// dialog policy survives navigations
+const dialogPolicy = new Map();
+browser.webNavigation.onCommitted.addListener(async (d) => {
+  const pol = dialogPolicy.get(d.tabId); if (!pol || d.frameId !== 0) return;
+  await browser.tabs.executeScript(d.tabId, { file: '/page.js', runAt: 'document_start' }).catch(() => {});
+  await browser.tabs.executeScript(d.tabId, { code: `globalThis.__agentOp('dialogs', ${JSON.stringify(pol)})`, runAt: 'document_start' }).catch(() => {});
+});
+
+// ------------------------------------------------------------------ mission control: STOP, approvals, log
+const MC = { stopped: false, pending: new Map(), seq: 0, log: [], picks: new Map() };
+function mcLog(text, ok = true) { MC.log.push({ t: new Date().toLocaleTimeString(), text, ok }); if (MC.log.length > 200) MC.log.shift(); }
+const RISKY_RE = /\b(submit|pay|payment|buy|purchase|order|checkout|check out|send|delete|remove|destroy|confirm|transfer|withdraw|deposit|post|publish|share|sign ?up|register|subscribe|unsubscribe|deactivate|apply|accept|agree|authori[sz]e|allow|grant|install|donate|reserve|invite|revoke|reset)\b/i;
+const INPUT_OPS = new Set(['click', 'hover', 'type', 'press_key', 'select_option', 'set_checked', 'fill_form', 'navigate', 'history', 'tab_new', 'tab_close', 'evaluate', 'http_request', 'storage', 'pick_element']);
+async function gate(op, p) {
+  if (MC.stopped && !['profile_info', 'tabs_list'].includes(op)) throw new Error('⛔ The user pressed STOP in Agent Bridge. Do not retry: tell the user you stopped and wait until they press Resume.');
+  if (MC.pending.size && INPUT_OPS.has(op)) throw new Error('⏳ Waiting for the user to answer a prompt in the browser. Do not act until they respond.');
+  const mode = (await cfg()).approvalMode;
+  let reason = null;
+  if (mode === 'all' && INPUT_OPS.has(op) && op !== 'pick_element') reason = `${op} ${JSON.stringify(p).slice(0, 160)}`;
+  else if (mode === 'risky') {
+    try {
+      if (op === 'click' || op === 'set_checked') {
+        const t = await resolveTab(p.tabId); const i = await inPage(t, 'riskInfo', tgt(p), p.frameId);
+        if (RISKY_RE.test(i.label) || (i.isSubmit && (i.payment || i.formButtons.some(b => RISKY_RE.test(b))))) reason = `click "${i.label || i.tag}"${i.payment ? ' (payment form!)' : ''}`;
+      } else if ((op === 'press_key' && /(^|\+)Enter$/.test(p.key || '')) || (op === 'type' && p.submit)) {
+        const t = await resolveTab(p.tabId); const i = await inPage(t, 'riskInfo', op === 'type' ? tgt(p) : {}, p.frameId).catch(() => null);
+        if (i && i.inForm && (i.payment || i.formButtons.some(b => RISKY_RE.test(b)))) reason = `submit a form (${i.formButtons.slice(0, 3).join(' / ')})`;
+      } else if (op === 'fill_form' && p.submit) reason = `fill ${p.fields?.length || 0} field(s) and submit`;
+      else if (op === 'http_request' && !/^(GET|HEAD|OPTIONS)$/i.test(p.method || 'GET')) reason = `send ${String(p.method).toUpperCase()} request to ${p.url}`;
+    } catch { /* not resolvable: let the handler report it */ }
+  }
+  if (!reason) return '';
+  const tab = await resolveTab(p.tabId).catch(() => null);
+  const r = await askUser({ kind: 'approval', title: reason, detail: `Tool: ${op}`, tabId: tab?.id });
+  if (!r.approved) throw new Error(`✋ The user DENIED: ${reason}${r.note ? ` — user says: “${r.note}”` : ''}. Do not retry; ask the user how to proceed.`);
+  return `\n(✅ approved by user${r.note ? `: “${r.note}”` : ''})`;
+}
+function overlayCode(id, kind, title, detail, choices) {
+  // Runs in the content-script world; buttons only react to real (isTrusted) clicks.
+  return `(() => { const id=${JSON.stringify(String(id))}; if (document.getElementById('__agent_mc_'+id)) return;
+    const host=document.createElement('div'); host.id='__agent_mc_'+id; host.style.cssText='all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647';
+    const root=host.attachShadow({mode:'closed'}); const color=${JSON.stringify(kind === 'handoff' ? '#2563eb' : kind === 'question' ? '#059669' : '#d97706')};
+    const box=document.createElement('div'); box.style.cssText='font:14px sans-serif;width:330px;background:#fff;color:#111;border:3px solid '+color+';border-radius:10px;box-shadow:0 8px 30px #0006;padding:12px';
+    const h=document.createElement('div'); h.style.cssText='font-weight:700;color:'+color; h.textContent=${JSON.stringify(kind === 'handoff' ? '🙋 Your turn: the agent is waiting' : kind === 'question' ? '💬 The agent asks' : '🤖 Agent wants to…')};
+    const t=document.createElement('div'); t.style.cssText='font-weight:600;margin:6px 0'; t.textContent=${JSON.stringify(title)};
+    const d=document.createElement('div'); d.style.cssText='font-size:12px;white-space:pre-wrap;max-height:120px;overflow:auto'; d.textContent=${JSON.stringify(detail || '')};
+    const note=document.createElement('textarea'); note.placeholder='Optional note to the agent'; note.style.cssText='width:100%;box-sizing:border-box;height:40px;margin-top:6px';
+    const row=document.createElement('div'); row.style.cssText='display:flex;gap:8px;margin-top:8px';
+    for (const [v,txt,yes] of ${JSON.stringify(choices)}) { const b=document.createElement('button'); b.textContent=txt; b.style.cssText='flex:1;padding:8px;border-radius:6px;border:1px solid #888;font-weight:600;cursor:pointer;'+(yes?'background:'+color+';color:#fff;border-color:'+color:'');
+      b.addEventListener('click', (e) => { if (!e.isTrusted) return; browser.runtime.sendMessage({ type:'mc-answer', id:Number(id), value:v, note:note.value }); host.remove(); }, true); row.appendChild(b); }
+    box.append(h,t,d,note,row); root.appendChild(box); document.documentElement.appendChild(host); })()`;
+}
+async function askUser({ kind = 'approval', title, detail = '', tabId, choices, timeoutMs }) {
+  const id = ++MC.seq;
+  choices = choices || (kind === 'handoff' ? [['done', 'Done: continue', true], ['deny', 'Stop task']] : kind === 'question' ? [['yes', 'Yes', true], ['no', 'No']] : [['approve', 'Approve', true], ['deny', 'Deny']]);
+  timeoutMs = timeoutMs || (kind === 'handoff' ? 15 * 60000 : 180000);
+  let resolve; const p = new Promise(r => { resolve = r; });
+  MC.pending.set(id, { id, kind, title, detail, tabId, choices, resolve });
+  refreshBadge(); mcLog(`asks: ${title}`);
+  if (tabId) browser.tabs.executeScript(tabId, { code: overlayCode(id, kind, title, detail, choices) }).catch(() => {});
+  browser.notifications.create('mc-' + id, { type: 'basic', iconUrl: 'icons/icon128.png', title: kind === 'handoff' ? 'Agent needs you' : 'Agent Bridge: approval needed', message: String(title).slice(0, 200) }).catch(() => {});
+  const timer = setTimeout(() => answer(id, kind === 'handoff' ? 'timeout' : 'deny', 'no answer (timed out)'), timeoutMs);
+  const r = await p; clearTimeout(timer); return r;
+}
+function answer(id, value, note = '') {
+  const q = MC.pending.get(id); if (!q) return false;
+  MC.pending.delete(id);
+  if (q.tabId) browser.tabs.executeScript(q.tabId, { code: `document.getElementById('__agent_mc_${id}')?.remove()` }).catch(() => {});
+  browser.notifications.clear('mc-' + id).catch(() => {});
+  mcLog(`${q.title} → ${value}${note ? ` (“${note}”)` : ''}`);
+  q.resolve({ approved: ['approve', 'done', 'yes'].includes(value), value, note }); refreshBadge(); return true;
+}
+
+// messages from overlays, picker and the popup (only from this extension)
+browser.runtime.onMessage.addListener((m, sender) => {
+  if (sender.id !== browser.runtime.id || !m) return;
+  if (m.type === 'mc-answer') return Promise.resolve(answer(m.id, m.value, m.note));
+  if (m.type === 'picked') { const w = MC.picks.get(m.pickId); if (w) { MC.picks.delete(m.pickId); w(m); } return; }
+  if (m.type === 'popup-state') return popupState();
+  if (m.type === 'popup-control') return popupControl(m);
+});
+async function popupState() {
+  const c = await cfg(); const [active] = await browser.tabs.query({ active: true, currentWindow: true });
+  return { tools: Object.keys(HANDLERS).filter(k => k !== 'profile_info' && k !== 'self_update').sort(), connected, lastError, host, version: VERSION, stopped: MC.stopped, settings: c, log: MC.log.slice(-60),
+    pending: [...MC.pending.values()].map(({ resolve, ...q }) => q), activeShared: active ? agentTabs.has(active.id) : false, activeId: active?.id,
+    agentTabs: (await Promise.all([...agentTabs].map(id => browser.tabs.get(id).catch(() => null)))).filter(Boolean).map(t => ({ id: t.id, title: t.title })) };
+}
+async function popupControl(m) {
+  if (m.action === 'stop') { MC.stopped = true; for (const id of [...MC.pending.keys()]) answer(id, 'deny', 'user pressed STOP'); mcLog('⛔ STOP'); }
+  if (m.action === 'resume') { MC.stopped = false; mcLog('▶ resumed'); }
+  if (m.action === 'share') agentTabs.add(m.tabId);
+  if (m.action === 'unshare') agentTabs.delete(m.tabId);
+  if (m.action === 'settings') await browser.storage.local.set(m.values);
+  refreshBadge(); return true;
+}
+
+// ------------------------------------------------------------------ tools
+const HANDLERS = {
+  async profile_info() {
+    const c = await cfg(); const wins = await browser.windows.getAll({ populate: true });
+    const focused = wins.find(w => w.focused); const act = focused?.tabs.find(t => t.active);
+    return { label: c.label || '', version: VERSION, engine: 'firefox', host, windows: wins.length, tabs: wins.reduce((n, w) => n + w.tabs.length, 0),
+      focused: !!focused, activeTab: act ? `${act.title} (${act.url})` : '', agentTabs: agentTabs.size, allowAllTabs: c.allowAllTabs,
+      note: `${host}: input is synthesized in the page (no DevTools protocol); network capture, uploads, emulation and video are unavailable here.` };
+  },
+  async tabs_list() { const ts = await visibleTabs(); return { allowAllTabs: (await cfg()).allowAllTabs, tabs: ts.map(tabInfo), note: ts.length ? undefined : 'No agent tabs yet: use tab_new.' }; },
+  async tab_new({ url, background = false }) {
+    const t = await browser.tabs.create({ url: url || 'about:blank', active: !background });
+    agentTabs.add(t.id); lastTabId = t.id;
+    if (url) await waitLoad(t.id);
+    return tabInfo(await browser.tabs.get(t.id));
+  },
+  async tab_close({ tabId }) { const t = await resolveTab(tabId); await browser.tabs.remove(t.id); return `closed tab ${t.id}`; },
+  async tab_activate({ tabId }) { const t = await resolveTab(tabId); await browser.tabs.update(t.id, { active: true }); await browser.windows.update(t.windowId, { focused: true }); return `activated ${t.id}`; },
+  async navigate({ tabId, url, timeoutMs = 30000 }) {
+    const t = await resolveTab(tabId); const p = waitLoad(t.id, timeoutMs);
+    await browser.tabs.update(t.id, { url }); await p; return tabInfo(await browser.tabs.get(t.id));
+  },
+  async history({ tabId, action, bypassCache }) {
+    const t = await resolveTab(tabId); const p = waitLoad(t.id, 20000);
+    if (action === 'back') await browser.tabs.goBack(t.id); else if (action === 'forward') await browser.tabs.goForward(t.id); else await browser.tabs.reload(t.id, { bypassCache: !!bypassCache });
+    await p; return tabInfo(await browser.tabs.get(t.id));
+  },
+  async snapshot({ tabId, frameId, maxChars = 25000, includeText = false, viewportOnly = false }) {
+    const t = await resolveTab(tabId); const s = await inPage(t, 'snapshot', { maxChars, includeText, viewportOnly }, frameId);
+    return `tabId: ${t.id}\nURL: ${s.url}\nTitle: ${s.title}\nViewport: ${s.viewport}  Scroll: ${s.scroll}px\n\n${s.text || '(no interactive elements found)'}`;
+  },
+  async find(a) { const t = await resolveTab(a.tabId); return inPage(t, 'find', { text: a.text, selector: a.selector, role: a.role, exact: a.exact, limit: a.limit }, a.frameId); },
+  async element_info(a) { const t = await resolveTab(a.tabId); return inPage(t, 'info', tgt(a), a.frameId); },
+  async get_text(a) { const t = await resolveTab(a.tabId); const s = await inPage(t, 'text', { ...tgt(a), maxChars: a.maxChars }, a.frameId); return `URL: ${s.url}\nTitle: ${s.title}\n\n${s.text}`; },
+  async get_html(a) { const t = await resolveTab(a.tabId); const s = await inPage(t, 'html', { ...tgt(a), inner: a.inner, maxChars: a.maxChars }, a.frameId); return trunc(s.html, a.maxChars || 50000); },
+  async get_markdown(a) { const t = await resolveTab(a.tabId); const s = await inPage(t, 'markdown', { maxChars: a.maxChars }, a.frameId); return `URL: ${s.url}\nTitle: ${s.title}\n\n${s.markdown}`; },
+  async get_links(a) { const t = await resolveTab(a.tabId); return inPage(t, 'links', { filter: a.filter, limit: a.limit }, a.frameId); },
+  async extract_tables(a) { const t = await resolveTab(a.tabId); return inPage(t, 'tables', { ...tgt(a), limit: a.limit, maxRows: a.maxRows }, a.frameId); },
+  async page_info(a) { const t = await resolveTab(a.tabId); return { tabId: t.id, ...(await inPage(t, 'pageInfo', {}, a.frameId)), dialogPolicy: dialogPolicy.get(t.id)?.mode || 'browser default' }; },
+  async click(a) {
+    const t = await resolveTab(a.tabId); const before = t.url;
+    const r = await inPage(t, 'synthClick', { ...tgt(a), double: a.double, button: a.button, modifiers: a.modifiers }, a.frameId);
+    await settle(t.id); const now = await browser.tabs.get(t.id);
+    return `clicked ${a.ref !== undefined ? `[${a.ref}]` : a.selector || `"${a.label}"`} (${r.label || r.tag})${now.url !== before ? `\nnavigated to ${now.url}` : ''}`;
+  },
+  async hover(a) { const t = await resolveTab(a.tabId); const r = await inPage(t, 'synthHover', tgt(a), a.frameId); return `hovering ${r.label || r.tag}`; },
+  async type(a) {
+    const t = await resolveTab(a.tabId);
+    const r = await inPage(t, 'fill', { ...tgt(a), value: a.text, clear: a.clear }, a.frameId);
+    if (a.submit) { await inPage(t, 'key', { key: 'Enter' }, a.frameId); await settle(t.id); }
+    return `typed into ${r.label || r.tag}${a.submit ? ' and pressed Enter' : ''}`;
+  },
+  async press_key({ tabId, key, repeat }) { const t = await resolveTab(tabId); const r = await inPage(t, 'key', { key, repeat }); await settle(t.id, 300); return `pressed ${key}; focus: ${r.focused}`; },
+  async select_option(a) { const t = await resolveTab(a.tabId); const r = await inPage(t, 'select', { ...tgt(a), value: a.value, values: a.values }, a.frameId); return `selected ${r.selected.map(s => `"${s}"`).join(', ')}`; },
+  async set_checked(a) {
+    const t = await resolveTab(a.tabId); const want = a.checked !== false;
+    const s = await inPage(t, 'state', tgt(a), a.frameId); if (!!s.checked === want) return `already ${want ? 'checked' : 'unchecked'}`;
+    await inPage(t, 'synthClick', tgt(a), a.frameId); const s2 = await inPage(t, 'state', tgt(a), a.frameId);
+    return !!s2.checked === want ? (want ? 'checked' : 'unchecked') : 'clicked, but state did not change (custom widget? click its label)';
+  },
+  async fill_form({ tabId, fields = [], submit }) {
+    const t = await resolveTab(tabId); const out = [];
+    for (const f of fields) {
+      const a = { ref: f.ref, selector: f.selector, text: f.label };
+      if (Array.isArray(f.value) || (typeof f.value === 'string' && /^(\/|~\/)/.test(f.value))) { out.push(`✗ ${f.label || f.selector}: file uploads need Chromium (browser_launch)`); continue; }
+      const st = await inPage(t, 'state', a).catch(() => ({}));
+      if (st.tag === 'SELECT') await inPage(t, 'select', { ...a, value: f.value });
+      else if (['checkbox', 'radio'].includes(st.type)) { if (!!st.checked !== !!f.value && f.value !== 'false') await inPage(t, 'synthClick', a); }
+      else await inPage(t, 'fill', { ...a, value: f.value });
+      out.push(`✓ ${f.label || f.selector || f.ref}`);
+    }
+    if (submit) { const s = typeof submit === 'string' ? { text: submit } : { ref: submit.ref, selector: submit.selector, text: submit.label }; await inPage(t, 'synthClick', s); await settle(t.id); out.push('submitted'); }
+    return out.join('\n');
+  },
+  async scroll(a) {
+    const t = await resolveTab(a.tabId);
+    if (hasTarget(a)) { await inPage(t, 'scrollInto', { ...tgt(a), block: a.block }, a.frameId); return 'scrolled element into view'; }
+    const r = await inPage(t, 'scrollBy', { dx: a.dx, dy: a.dy, to: a.to }, a.frameId); return `scrollY=${r.scrollY} of ${r.max}`;
+  },
+  async highlight(a) { const t = await resolveTab(a.tabId); await inPage(t, 'highlight', { ...tgt(a), ms: a.ms }, a.frameId); return 'highlighted'; },
+  async wait_for({ tabId, frameId, text, textGone, selector, selectorGone, urlContains, timeoutMs = 15000 }) {
+    const t = await resolveTab(tabId); const end = Date.now() + timeoutMs;
+    while (Date.now() < end) { try { if (await inPage(t, 'check', { text, textGone, selector, selectorGone, urlContains }, frameId)) return 'condition met'; } catch { /* navigating */ } await sleep(250); }
+    throw new Error(`timed out after ${timeoutMs}ms`);
+  },
+  async wait({ ms = 1000 }) { await sleep(Math.min(ms, 120000)); return `waited ${ms}ms`; },
+  async screenshot(a) {
+    const t = await resolveTab(a.tabId);
+    if (!t.active) { await browser.tabs.update(t.id, { active: true }); await sleep(300); }
+    if (hasTarget(a)) await inPage(t, 'scrollInto', tgt(a));
+    const format = a.format === 'jpeg' ? 'jpeg' : 'png';
+    const url = await browser.tabs.captureVisibleTab(t.windowId, { format, quality: a.quality || 80 });
+    return { __image: true, data: url.split(',')[1], mimeType: `image/${format}`, note: a.fullPage ? 'fullPage is not available in Firefox: this is the visible viewport' : undefined };
+  },
+  async screenshot_marked({ tabId }) {
+    const t = await resolveTab(tabId);
+    if (!t.active) { await browser.tabs.update(t.id, { active: true }); await sleep(300); }
+    const snap = await inPage(t, 'marks', {}); await sleep(80);
+    try { const url = await browser.tabs.captureVisibleTab(t.windowId, { format: 'png' }); return { __image: true, data: url.split(',')[1], mimeType: 'image/png', note: `Numbers on the image = refs.\n${snap.text}` }; }
+    finally { await inPage(t, 'marksClear').catch(() => {}); }
+  },
+  async evaluate(a) {
+    const t = await resolveTab(a.tabId);
+    const v = await inPage(t, 'pageEval', { expression: a.expression, fn: a.function, ...tgt(a) });
+    const s = typeof v === 'string' ? v : JSON.stringify(v, null, 1);
+    return trunc(s ?? 'undefined', a.maxChars || 30000);
+  },
+  async http_request(a) {
+    const t = await resolveTab(a.tabId);
+    const r = await inPage(t, 'pageFetch', { url: new URL(a.url, t.url).href, method: a.method, headers: a.headers, body: a.body, credentials: a.credentials, maxChars: a.maxChars });
+    return r;
+  },
+  async cookies_get({ tabId, url, name }) {
+    const t = await resolveTab(tabId); const u = url || t.url;
+    const all = await browser.cookies.getAll({ url: u, firstPartyDomain: null, ...(name ? { name } : {}) });   // firstPartyDomain:null = all isolation keys (Tor Browser)
+    return all.map(c => ({ name: c.name, value: c.value.length > 80 ? c.value.slice(0, 80) + '…' : c.value, domain: c.domain, path: c.path, httpOnly: c.httpOnly, secure: c.secure, sameSite: c.sameSite, session: c.session }));
+  },
+  async storage(a) { const t = await resolveTab(a.tabId); return inPage(t, 'storage', { kind: a.kind, action: a.action, key: a.key, value: a.value }, a.frameId); },
+  async dialog_policy({ tabId, mode, promptText = '' }) {
+    const t = await resolveTab(tabId);
+    if (mode === 'manual') { dialogPolicy.delete(t.id); return 'dialogs left to the browser (they will block the page until the user answers)'; }
+    const pol = { mode, promptText }; dialogPolicy.set(t.id, pol); await inPage(t, 'dialogs', pol);
+    return `alert/confirm/prompt will be ${mode === 'accept' ? 'accepted' : 'dismissed'} automatically in tab ${t.id} (also after navigation); read them with handle_dialog`;
+  },
+  async handle_dialog({ tabId }) {
+    const t = await resolveTab(tabId); const l = await inPage(t, 'dialogLog', { clear: true });
+    return l.length ? l : 'no dialogs recorded. In Firefox set dialog_policy accept|dismiss first; dialogs then never block and are logged here.';
+  },
+  async request_approval({ tabId, title, detail, timeoutMs }) { const t = tabId ? await resolveTab(tabId).catch(() => null) : null; const r = await askUser({ title: title || 'Approve the next step?', detail, tabId: t?.id ?? lastTabId ?? undefined, timeoutMs }); return { approved: r.approved, note: r.note }; },
+  async ask_user({ tabId, question, choices, timeoutMs }) {
+    const t = tabId ? await resolveTab(tabId).catch(() => null) : null;
+    const ch = Array.isArray(choices) && choices.length ? choices.slice(0, 6).map((c, i) => [String(c), String(c), i === 0]) : undefined;
+    const r = await askUser({ kind: 'question', title: question, tabId: t?.id ?? lastTabId ?? undefined, choices: ch, timeoutMs: timeoutMs || 600000 }); return { answer: r.value, note: r.note };
+  },
+  async handoff({ tabId, message, timeoutMs }) {
+    const t = await resolveTab(tabId); await browser.tabs.update(t.id, { active: true }); await browser.windows.update(t.windowId, { focused: true });
+    const r = await askUser({ kind: 'handoff', title: message || 'Please complete this step (login, CAPTCHA…), then press Done.', tabId: t.id, timeoutMs });
+    if (r.value === 'timeout') throw new Error('user did not finish the handoff in time');
+    if (!r.approved) throw new Error(`user cancelled the task${r.note ? `: “${r.note}”` : ''}`);
+    return `user finished${r.note ? ` and says: “${r.note}”` : ''}. Tab is now at ${(await browser.tabs.get(t.id)).url}. Take a new snapshot.`;
+  },
+  async notify_user({ title = 'Agent Bridge', message }) { await browser.notifications.create({ type: 'basic', iconUrl: 'icons/icon128.png', title, message: String(message).slice(0, 500) }); return 'notification shown'; },
+  async pick_element({ tabId, message, timeoutMs = 120000 }) {
+    const t = await resolveTab(tabId); await browser.tabs.update(t.id, { active: true });
+    const pickId = Math.random().toString(36).slice(2); const p = new Promise(r => MC.picks.set(pickId, r));
+    await inPage(t, 'pickStart', { pickId, message });
+    const res = await Promise.race([p, sleep(timeoutMs).then(() => ({ timeout: true }))]); MC.picks.delete(pickId);
+    if (res.timeout) throw new Error('user did not pick an element in time');
+    if (res.cancelled) throw new Error('user cancelled the element picker');
+    return res.result;
+  },
+  async self_update() { return 'Firefox extension: reload it from about:debugging, or reinstall the .xpi (agent-bridge build-xpi)'; },
+};
+
+refreshBadge();
+connect();

@@ -17,6 +17,7 @@ Tor browser (Chromium over Tor, on demand :9224)    ─┘        │ WebSocket 
 ## Repository layout
 | Path | What |
 |---|---|
+| `extension-firefox/` | MV2 add-on for Firefox / Tor Browser (shares `page.js`), talks to `native-relay.mjs` over native messaging |
 | `extension/` | MV3 extension: `background.js` (engine), `features.js` (mission control, approvals, security kit), `page.js` (in-page engine), `panel.*` (side panel), `recorder.js` |
 | `hub.mjs` | local WebSocket relay between agents and browsers; also serves the signed CRX for policy installs |
 | `mcp.mjs` | the MCP server agents run (tool definitions, toolsets, repeater/fuzzer, HAR, video, sessions) |
@@ -47,6 +48,28 @@ labelled "Tor"; all tabs are controllable, the profile is wiped on every start/s
 can't leak your IP. It stays up while the agent session is open, stops ~2 min after, or `browser_shutdown` stops it.
 This is Chromium over Tor, not Tor Browser: it hides your IP and reaches .onion sites but has a Chromium fingerprint.
 (Firefox-based Tor Browser cannot host this extension: it lacks the Chrome debugger API.)
+
+## Firefox and Tor Browser (`extension-firefox/`)
+A separate MV2 add-on that uses the same hub, MCP server and tools. Tor Browser routes even `localhost` through Tor,
+so this add-on does **not** use WebSocket: it talks to `native-relay.mjs` over native messaging (a local pipe, no
+network). The relay adds the hub token itself, so the token never enters the browser. `install.sh` registers the relay
+for Firefox (`~/.mozilla`) and Tor Browser (`<tor-browser>/Browser/TorBrowser/Data/Browser/.mozilla`).
+
+Install it permanently (Tor Browser / Firefox ESR):
+1. `agent-bridge build-xpi` (the installer already does it): `dist/agent-bridge-firefox.xpi`.
+2. `about:config` → `xpinstall.signatures.required` → `false` (allowed on ESR-based builds; it only lets *you* install
+   unsigned add-ons by hand, nothing installs by itself).
+3. `about:addons` → ⚙ → **Install Add-on From File…** → pick the `.xpi` → Add.
+4. Add-on details → **Run in Private Windows: Allow** (Tor Browser is always private).
+For development, load `extension-firefox/` as a temporary add-on via `about:debugging` instead.
+
+Agents only see tabs they opened or that you share from the add-on's button (or all tabs if you allow it). Risky
+actions ask for approval in the page and the button popup; STOP blocks everything.
+Supported: tabs, navigation, snapshot/find/read, click/hover/type/keys/select/check/fill_form (synthesized events, not
+trusted input), scroll, wait_for, screenshot (+ numbered), evaluate (page world), same-origin http_request, cookies,
+storage, dialogs, approvals/ask_user/handoff/pick_element. Chromium-only (need the DevTools protocol): network
+capture/replay/fuzz, uploads, video, emulation, sessions, PDF; for those over Tor use `browser_launch {kind:"tor"}`.
+Note: any add-on makes a Tor Browser more fingerprintable; keep it to a profile you use for agent work.
 
 ## Safety model
 - Hub listens on 127.0.0.1 only; token + extension-origin check; websites cannot connect.
