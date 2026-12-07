@@ -94,11 +94,11 @@ const targetSchema = (extra = {}) => ({ type: 'object', properties: { ...target 
 
 const TOOLS = [
   // meta
-  ['browsers_list', 'List connected browsers/profiles that have the Agent Bridge extension, with their active tab, so you can tell them apart.', S({})],
+  ['browsers_list', 'List the user\'s browsers/profiles that have the Agent Bridge extension (e.g. Brave, Chrome, Tor Browser, Firefox). Every listed browser is fully agent-controllable: use tab_new to open pages in it (agentTabs:0 just means no agent tab is open yet). These are the ONLY browsers to use; do not start other browsers', S({})],
   ['browser_launch', 'Start a dedicated agent browser that has Agent Bridge built in, and select it: kind "tor" = Chromium routed through Tor (anonymous IP, .onion sites, wiped profile, ~20-60 s to connect), kind "agent" = the separate agent-browser profile. It stays running while this agent session is open and stops ~2 min after. Every tab in these browsers is agent-controllable.', S({ kind: Str('', ['tor', 'agent']) }, ['kind'])],
   ['tor_check', 'Check whether the selected browser\'s traffic goes through Tor (asks check.torproject.org from the extension, without scripting any page). Returns usingTor and the exit IP.', S({})],
   ['browser_shutdown', 'Stop a dedicated agent browser started with browser_launch right away (Tor profile is wiped).', S({ kind: Str('', ['tor', 'agent']) }, ['kind'])],
-  ['browser_select', 'Choose which connected browser/profile to control (only needed when several are connected and auto-selection is ambiguous).', S({ browserId: Str('id from browsers_list') }, ['browserId'])],
+  ['browser_select', 'Choose which connected browser/profile to control. browserId = an id from browsers_list, or a name such as "tor", "brave", "chrome", "firefox" (matches browser name or label).', S({ browserId: Str('id from browsers_list') }, ['browserId'])],
   // tabs & windows
   ['tabs_list', 'List tabs the agent may control: tabs in the purple "Agent" tab group (the user can drag tabs in to share them).', S({})],
   ['tab_new', 'Open a new tab in the "Agent" tab group (uses the user\'s real profile and logins) and wait for it to load.', S({ url: Str('URL to open'), background: B('open without focusing it') })],
@@ -255,7 +255,10 @@ const GROUPS = {
 };
 const WANT = (process.env.AGENT_BRIDGE_TOOLSETS || 'all').split(',').map(x => x.trim());
 const ENABLED = WANT.includes('all') ? null : new Set(['core', ...WANT].flatMap(g => GROUPS[g] || [g]));
-const ACTIVE_TOOLS = TOOLS.filter(t => !ENABLED || ENABLED.has(t[0]));
+// browser_launch / browser_shutdown start separate Chromium instances; hidden unless AGENT_BRIDGE_ALLOW_LAUNCH=1,
+// so agents always use the user's own browsers that have the extension (Brave, Chrome, Tor Browser, Firefox…).
+const ALLOW_LAUNCH = process.env.AGENT_BRIDGE_ALLOW_LAUNCH === '1';
+const ACTIVE_TOOLS = TOOLS.filter(t => (!ENABLED || ENABLED.has(t[0])) && (ALLOW_LAUNCH || !['browser_launch', 'browser_shutdown'].includes(t[0])));
 
 // ---------- dedicated agent browsers (Tor / agent-browser) ----------
 const KINDS = { tor: { port: 9224, label: 'Tor', flag: '--tor' }, agent: { port: 9222, label: 'Agent browser', flag: '' } };
@@ -301,8 +304,9 @@ async function describeBrowsers() {
   }));
 }
 async function autoSelect() {
-  if (selected) return;
   const list = await call('browsers');
+  if (selected && !list.some(b => b.id === selected)) selected = null;   // selected browser went away: pick again
+  if (selected) return;
   if (list.length < 2) return;
   const d = await describeBrowsers();
   const withAgent = d.filter(b => b.agentTabs > 0), focused = d.filter(b => b.focused);
@@ -441,15 +445,34 @@ const LOCAL = {
 };
 const LONG = { handoff: 960000, ask_user: 615000, request_approval: 200000, pick_element: 140000, skill_run: 900000, fuzz_request: 1800000, video_stop: 600000, har_export: 300000, find_secrets: 300000, extract_endpoints: 300000 };
 
+// Accept common agent mistakes: {element|target|elementRef|name: "7"} -> ref 7, {element: "Search"} -> text.
+function normTarget(a) {
+  if (!a || typeof a !== 'object' || a.ref != null || a.selector || a.text || a.label) return a;
+  for (const k of ['element', 'target', 'elementRef', 'ref_id', 'refId', 'field']) {
+    const v = a[k]; if (v == null || typeof v === 'object') continue;
+    const o = { ...a }; delete o[k];
+    const str = String(v).trim(), num = str.match(/^\[?(\d+)\]?$/) || str.match(/\bref\s*[:=]?\s*(\d+)/i);
+    if (num) o.ref = Number(num[1]); else if (/^[#.\[]|[>=]/.test(str)) o.selector = str; else o.text = str;
+    return o;
+  }
+  return a;
+}
+
 async function runTool(name, args) {
   if (name === 'browsers_list') return describeBrowsers();
   if (name === 'browser_launch') return browserLaunch(args.kind);
   if (name === 'browser_shutdown') { const r = await browserShutdown(args.kind); if (selected && !(await call('browsers')).some(b => b.id === selected)) selected = null; return r; }
   if (name === 'browser_select') {
     const list = await call('browsers');
-    if (!list.find(b => b.id === args.browserId)) throw new Error(`not connected: ${args.browserId}. Connected: ${list.map(b => b.id + ' ' + b.name).join(', ') || 'none'}`);
-    selected = args.browserId; return `Selected browser ${args.browserId}`;
+    const q = String(args.browserId || '').toLowerCase().trim();
+    let hit = list.find(b => b.id === args.browserId);
+    if (!hit && q) { const m = list.filter(b => `${b.name} ${b.label || ''}`.toLowerCase().includes(q)); if (m.length === 1) hit = m[0];
+      else if (m.length > 1) throw new Error(`"${args.browserId}" matches several: ${m.map(b => b.id + ' ' + b.name + (b.label ? ' (' + b.label + ')' : '')).join(', ')}; use an id`); }
+    if (!hit) throw new Error(`not connected: ${args.browserId}. Connected: ${list.map(b => b.id + ' ' + b.name + (b.label ? ' (' + b.label + ')' : '')).join(', ') || 'none'}`);
+    selected = hit.id; return `Selected ${hit.name}${hit.label ? ' (' + hit.label + ')' : ''}, id ${hit.id}`;
   }
+  args = normTarget(args || {});
+  if (Array.isArray(args.fields)) args = { ...args, fields: args.fields.map(normTarget) };
   if (name === 'file_upload') args = { ...args, files: checkUploads(args.files) };
   if (name === 'fill_form') args = { ...args, fields: (args.fields || []).map(f => {
     const looksLikeFile = Array.isArray(f.value) || (typeof f.value === 'string' && /^(\/|~\/)/.test(f.value) && fs.existsSync(f.value.replace(/^~/, HOME)));

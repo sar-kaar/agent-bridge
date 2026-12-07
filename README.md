@@ -185,3 +185,10 @@ Prompts appear in the page (only real user clicks count), in the side panel, and
 - `history_search` / `bookmarks_search`: only once you enable them in the panel.
 
 **Toolsets:** set `AGENT_BRIDGE_TOOLSETS=core,network,...` in an agent's MCP env to expose fewer tools. Groups: core, read, interact, network, state, capture, emulation, automation, security, system. Cursor uses `core`.
+
+### Which browsers agents use
+Agents use **only browsers that have the Agent Bridge extension** (your Brave/Chrome profiles, Tor Browser, Firefox).
+`browsers_list` shows them; `browser_select` accepts an id or a name (`"tor"`, `"brave"`). If the selected browser
+closes, the next call picks again automatically. The separate on-demand Chromium tools (`browser_launch`,
+`browser_shutdown`) are hidden unless `AGENT_BRIDGE_ALLOW_LAUNCH=1` is set in the agent's MCP env, and
+`scripts/register-agents.py` only adds the Playwright/DevTools servers with `--with-browser` / `--with-tor`.

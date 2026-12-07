@@ -44,7 +44,7 @@ async function onRelay(m) {
   const params = m.params || {};
   try {
     const h = HANDLERS[m.op];
-    if (!h) throw new Error(`"${m.op}" is not available in ${host}: it needs the Chrome DevTools protocol. For full features over Tor use browser_launch {kind:"tor"} (Chromium over Tor).`);
+    if (!h) throw new Error(`"${m.op}" is not available in ${host}: it needs the Chrome DevTools protocol (or this add-on version is older than the MCP server). Keep working in this browser with the other tools (snapshot, click, type, fill_form, get_text, screenshot, evaluate…).`);
     const note = await gate(m.op, params);
     let result = await h(params);
     if (note) result = typeof result === 'string' ? result + note : result;
@@ -269,7 +269,7 @@ const HANDLERS = {
     const t = await resolveTab(tabId); const out = [];
     for (const f of fields) {
       const a = { ref: f.ref, selector: f.selector, text: f.label };
-      if (Array.isArray(f.value) || (typeof f.value === 'string' && /^(\/|~\/)/.test(f.value))) { out.push(`✗ ${f.label || f.selector}: file uploads need Chromium (browser_launch)`); continue; }
+      if (Array.isArray(f.value) || (typeof f.value === 'string' && /^(\/|~\/)/.test(f.value))) { out.push(`✗ ${f.label || f.selector}: file uploads are not supported in this browser (needs Chrome DevTools; use Brave/Chrome for uploads)`); continue; }
       const st = await inPage(t, 'state', a).catch(() => ({}));
       if (st.tag === 'SELECT') await inPage(t, 'select', { ...a, value: f.value });
       else if (['checkbox', 'radio'].includes(st.type)) { if (!!st.checked !== !!f.value && f.value !== 'false') await inPage(t, 'synthClick', a); }
