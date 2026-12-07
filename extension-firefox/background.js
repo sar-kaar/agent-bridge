@@ -201,6 +201,12 @@ async function popupControl(m) {
 
 // ------------------------------------------------------------------ tools
 const HANDLERS = {
+  async tor_check() {
+    // Asked from the extension itself (no page scripting), so Tor Browser's restricted-site protection stays on.
+    const r = await fetch('https://check.torproject.org/api/ip', { credentials: 'omit', cache: 'no-store' });
+    const j = await r.json();
+    return { usingTor: !!j.IsTor, exitIp: j.IP, checkedVia: 'https://check.torproject.org/api/ip' };
+  },
   async profile_info() {
     const c = await cfg(); const wins = await browser.windows.getAll({ populate: true });
     const focused = wins.find(w => w.focused); const act = focused?.tabs.find(t => t.active);

@@ -96,6 +96,7 @@ const TOOLS = [
   // meta
   ['browsers_list', 'List connected browsers/profiles that have the Agent Bridge extension, with their active tab, so you can tell them apart.', S({})],
   ['browser_launch', 'Start a dedicated agent browser that has Agent Bridge built in, and select it: kind "tor" = Chromium routed through Tor (anonymous IP, .onion sites, wiped profile, ~20-60 s to connect), kind "agent" = the separate agent-browser profile. It stays running while this agent session is open and stops ~2 min after. Every tab in these browsers is agent-controllable.', S({ kind: Str('', ['tor', 'agent']) }, ['kind'])],
+  ['tor_check', 'Check whether the selected browser\'s traffic goes through Tor (asks check.torproject.org from the extension, without scripting any page). Returns usingTor and the exit IP.', S({})],
   ['browser_shutdown', 'Stop a dedicated agent browser started with browser_launch right away (Tor profile is wiped).', S({ kind: Str('', ['tor', 'agent']) }, ['kind'])],
   ['browser_select', 'Choose which connected browser/profile to control (only needed when several are connected and auto-selection is ambiguous).', S({ browserId: Str('id from browsers_list') }, ['browserId'])],
   // tabs & windows
@@ -239,7 +240,7 @@ const TOOLS = [
 
 // ---------- toolsets (some clients cap the number of tools; e.g. AGENT_BRIDGE_TOOLSETS=core,network) ----------
 const GROUPS = {
-  core: ['browsers_list', 'browser_select', 'browser_launch', 'browser_shutdown', 'tabs_list', 'tab_new', 'tab_close', 'tab_activate', 'navigate', 'history', 'snapshot', 'find', 'get_text', 'get_markdown', 'page_info',
+  core: ['browsers_list', 'browser_select', 'browser_launch', 'browser_shutdown', 'tor_check', 'tabs_list', 'tab_new', 'tab_close', 'tab_activate', 'navigate', 'history', 'snapshot', 'find', 'get_text', 'get_markdown', 'page_info',
     'click', 'type', 'press_key', 'select_option', 'set_checked', 'fill_form', 'file_upload', 'scroll', 'hover', 'wait_for', 'screenshot', 'screenshot_marked', 'evaluate',
     'handle_dialog', 'request_approval', 'ask_user', 'handoff', 'pick_element', 'notify_user'],
   read: ['element_info', 'get_html', 'get_links', 'extract_tables', 'frames_list', 'accessibility_tree', 'highlight'],

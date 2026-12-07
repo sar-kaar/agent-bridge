@@ -452,6 +452,12 @@ const sameSite = (a, b) => a === b || a.endsWith('.' + b) || b.endsWith('.' + a)
 // Handlers
 // =====================================================================
 const HANDLERS = {
+  async tor_check() {
+    // Asked from the extension itself (no page scripting), so Tor Browser's restricted-site protection stays on.
+    const r = await fetch('https://check.torproject.org/api/ip', { credentials: 'omit', cache: 'no-store' });
+    const j = await r.json();
+    return { usingTor: !!j.IsTor, exitIp: j.IP, checkedVia: 'https://check.torproject.org/api/ip' };
+  },
   // ----- meta -----
   async profile_info() {
     const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });

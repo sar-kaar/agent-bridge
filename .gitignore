@@ -12,3 +12,5 @@ token
 sessions/
 *.bak.*
 .env
+amo.env
+*.env

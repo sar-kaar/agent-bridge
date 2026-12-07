@@ -63,6 +63,12 @@ Install it permanently (Tor Browser / Firefox ESR):
 4. Add-on details → **Run in Private Windows: Allow** (Tor Browser is always private).
 For development, load `extension-firefox/` as a temporary add-on via `about:debugging` instead.
 
+**Signed install (no "could not be verified" warning, keeps signature checking ON):** create a free Mozilla
+developer account, generate API credentials at https://addons.mozilla.org/developers/addon/api/key/, put them in
+`~/.config/agent-bridge/amo.env` (`AMO_JWT_ISSUER=…`, `AMO_JWT_SECRET=…`, `chmod 600`), run `agent-bridge sign-xpi`,
+install `dist/signed/*.xpi`, and set `xpinstall.signatures.required` back to `true`. Unlisted signing is private and
+automatic; the add-on is not published.
+
 Agents only see tabs they opened or that you share from the add-on's button (or all tabs if you allow it). Risky
 actions ask for approval in the page and the button popup; STOP blocks everything.
 Supported: tabs, navigation, snapshot/find/read, click/hover/type/keys/select/check/fill_form (synthesized events, not

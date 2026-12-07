@@ -14,8 +14,17 @@ import json,sys; p=sys.argv[1]; m=json.load(open(p)); m["key"]=sys.argv[2]; json
 PY
             echo "keyed copy for 'Load unpacked': $UNP";;
   build)    "$D/build-crx"; "$0" build-xpi;;
+  sign-xpi) # Mozilla-sign the Firefox/Tor Browser add-on (unlisted = private, automatic). Keys stay in a 0600 file you create.
+            K="$CFG/amo.env"
+            [ -f "$K" ] || { echo "Create $K (chmod 600) with:\n  AMO_JWT_ISSUER=user:...\n  AMO_JWT_SECRET=...\nfrom https://addons.mozilla.org/developers/addon/api/key/"; exit 1; }
+            [ "$(stat -c %a "$K")" = 600 ] || { echo "$K must be chmod 600"; exit 1; }
+            set -a; . "$K"; set +a
+            S=$(mktemp -d); cp -rL "$D/extension-firefox/." "$S/"; mkdir -p "$D/dist/signed"
+            npx -y web-ext@latest sign --channel=unlisted --source-dir "$S" --artifacts-dir "$D/dist/signed" \
+              --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET" 2>&1 | grep -viE "secret|jwt" ; rm -rf "$S"
+            ls -1t "$D"/dist/signed/*.xpi 2>/dev/null | head -1 | sed 's/^/signed: /';;
   build-xpi) mkdir -p "$D/dist"; rm -f "$D/dist/agent-bridge-firefox.xpi"; (cd "$D/extension-firefox" && zip -qr -X "$D/dist/agent-bridge-firefox.xpi" .) && echo "built $D/dist/agent-bridge-firefox.xpi";;
   update)   node "$D/mcp.mjs" update;;
   pair)     for dir in ~/.config/BraveSoftware/Brave-Browser ~/.config/chromium ~/.config/google-chrome ~/.config/microsoft-edge ~/.config/vivaldi ~/.config/opera ~/.config/agent-browser-profile; do [ -d "$dir" ] && mkdir -p "$dir/NativeMessagingHosts" && cp "$CFG/com.agentbridge.pair.json" "$dir/NativeMessagingHosts/" && echo "auto-pair enabled for $dir"; done;;
-  *) echo "usage: agent-bridge [status|pair|build|build-xpi|update|unpacked|token|logs|restart|ext-path]"; exit 2;;
+  *) echo "usage: agent-bridge [status|pair|build|build-xpi|sign-xpi|update|unpacked|token|logs|restart|ext-path]"; exit 2;;
 esac
