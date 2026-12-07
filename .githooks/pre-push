@@ -1,0 +1,12 @@
+#!/bin/sh
+# On push to main: if the Firefox / Tor Browser add-on changed, lint it (errors block the push) and submit it to
+# addons.mozilla.org. Bypass once with: git push --no-verify
+D="$(git rev-parse --show-toplevel)"; Z=0000000000000000000000000000000000000000
+while read -r lref lsha rref rsha; do
+  [ "$rref" = refs/heads/main ] && [ "$lsha" != "$Z" ] || continue
+  if [ "$rsha" = "$Z" ]; then changed=1; else
+    changed=$(git -C "$D" diff --name-only "$rsha" "$lsha" -- extension-firefox extension/page.js extension/icons scripts/build-store-xpi.sh | wc -l); fi
+  [ "$changed" -gt 0 ] || { echo "add-on unchanged: no Mozilla submission"; continue; }
+  "$D/scripts/publish-amo.sh" "$lsha" || { echo "add-on check failed: push blocked (fix it, or git push --no-verify)"; exit 1; }
+done
+exit 0

@@ -72,8 +72,9 @@ automatic; the add-on is not published.
 **Public listing + automatic updates (maintainers):** `.github/workflows/firefox-addon.yml` builds the store variant
 (`scripts/build-store-xpi.sh`: strips `<dev-only>` code such as `evaluate`), lints it with `web-ext lint`, and submits
 it to addons.mozilla.org (listed channel, metadata from `extension-firefox/amo-metadata.json`) on every push to `main`
-that touches the add-on. The version is `<major>.<minor>` from the manifest plus `run_number + PATCH_OFFSET`, so each
-run is a new version. Needs repository secrets `AMO_JWT_ISSUER` / `AMO_JWT_SECRET`. Users who install from
+that touches the add-on. The version is `<major>.<minor>` from the manifest plus the commit count, so each push is a
+new version. Without GitHub Actions, the local `.githooks/pre-push` hook (enabled by `install.sh`) does the same with
+`scripts/publish-amo.sh` and `~/.config/agent-bridge/amo.env`; lint errors block the push. Needs repository secrets `AMO_JWT_ISSUER` / `AMO_JWT_SECRET`. Users who install from
 addons.mozilla.org get the Mozilla-signed build and updates automatically after each review.
 
 

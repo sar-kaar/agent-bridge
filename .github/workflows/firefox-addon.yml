@@ -1,6 +1,6 @@
 # Publishes the Firefox / Tor Browser add-on to addons.mozilla.org on every valid push that changes it.
 # Needs repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET (https://addons.mozilla.org/developers/addon/api/key/).
-# Version = <major>.<minor> from extension-firefox/manifest.json + "." + (run number + PATCH_OFFSET), so every run is new.
+# Version = <major>.<minor> from extension-firefox/manifest.json + "." + commit count (same as the local pre-push hook).
 name: Firefox add-on → addons.mozilla.org
 on:
   push:
@@ -9,19 +9,19 @@ on:
   workflow_dispatch:
 concurrency: { group: amo-publish, cancel-in-progress: false }
 permissions: { contents: write }
-env: { PATCH_OFFSET: '2' }
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
       - name: Version
         id: v
         run: |
           base=$(python3 -c "import json;v=json.load(open('extension-firefox/manifest.json'))['version'].split('.');print('.'.join(v[:2]))")
-          echo "version=$base.$(( ${{ github.run_number }} + PATCH_OFFSET ))" >> "$GITHUB_OUTPUT"
+          echo "version=$base.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
       - name: Build store variant
         run: scripts/build-store-xpi.sh "${{ steps.v.outputs.version }}" build
       - name: Lint (invalid add-on = stop here)

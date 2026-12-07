@@ -29,6 +29,8 @@ cat > "$CFG/com.agentbridge.pair.json" <<EOF
 EOF
 chmod +x "$KIT/native-pair.py" "$KIT/agent-bridge" "$KIT/build-crx" "$KIT/keytool.py" "$KIT"/agent-browser/* "$KIT/scripts/"*.py 2>/dev/null || true
 
+[ -d "$KIT/.git" ] && git -C "$KIT" config core.hooksPath .githooks   # pre-push: lint + submit the add-on when it changes
+
 say "Linking commands into $BIN"
 mkdir -p "$BIN"
 ln -sf "$KIT/agent-bridge" "$BIN/agent-bridge"
