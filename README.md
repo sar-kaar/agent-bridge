@@ -1,6 +1,6 @@
 # Agent Bridge: your own "Claude in Chrome" for every AI agent
 
-Give any MCP-capable agent (Claude Code, Codex, Cursor, OpenCode, Kilo, Antigravity, VS Code Copilot, Qwen Code,
+Give any MCP-capable agent (Claude Code, Codex, Cursor, OpenCode, Kilo, Cline, Freebuff, Antigravity, VS Code Copilot, Qwen Code,
 Claude Desktop, Copilot CLI, Gemini CLI) full control of a real browser: your logged-in Brave/Chrome, a separate
 headless agent browser, or a Chromium routed through **Tor**. 112 tools, a mission-control side panel with a STOP
 button and approval prompts, recorder/skills, and a security-testing kit.

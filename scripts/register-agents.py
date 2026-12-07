@@ -74,6 +74,10 @@ CLIENTS = {
                                           lambda c, n, cmd: {"type": "stdio", "command": cmd[0], "args": cmd[1:]}),
     "opencode":       lambda: json_client("opencode", f"{H}/.config/opencode/opencode.json", "mcp",
                                           lambda c, n, cmd: {"type": "local", "command": cmd, "enabled": True, "timeout": 60000}),
+    "cline":          lambda: (shutil.which("cline") or os.path.isdir(f"{H}/.cline")) and
+                                          json_client("cline", f"{H}/.cline/data/settings/cline_mcp_settings.json", "mcpServers", std),
+    "freebuff":       lambda: (shutil.which("freebuff") or shutil.which("codebuff")) and
+                                          json_client("freebuff", f"{H}/.agents/mcp.json", "mcpServers", std),
     "kilo":           lambda: json_client("kilo", f"{H}/.config/kilo/kilo.jsonc", "mcp",
                                           lambda c, n, cmd: {"type": "local", "command": cmd, "enabled": True, "timeout": 60000}),
 }
