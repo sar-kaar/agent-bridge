@@ -296,14 +296,14 @@
       const snap = OPS.snapshot({ maxChars, viewportOnly: true });
       const { root } = shadowHost('__agent_marks');
       const colors = ['#7c3aed', '#dc2626', '#2563eb', '#059669', '#d97706', '#db2777'];
-      let html = '';
+      const div = (css) => { const d = document.createElement('div'); d.style.cssText = css; return d; };
       refs().forEach((el, i) => {
         if (!el || !el.isConnected || !visible(el) || !inViewport(el)) return;
         const r = el.getBoundingClientRect(); const c = colors[i % colors.length];
-        html += `<div style="position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:2px solid ${c};box-sizing:border-box"></div>` +
-          `<div style="position:fixed;left:${Math.max(0, r.left)}px;top:${Math.max(0, r.top - 14)}px;background:${c};color:#fff;font:bold 11px/14px monospace;padding:0 3px;border-radius:3px">${i}</div>`;
+        root.appendChild(div(`position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:2px solid ${c};box-sizing:border-box`));
+        const tag = div(`position:fixed;left:${Math.max(0, r.left)}px;top:${Math.max(0, r.top - 14)}px;background:${c};color:#fff;font:bold 11px/14px monospace;padding:0 3px;border-radius:3px`);
+        tag.textContent = String(i); root.appendChild(tag);
       });
-      root.innerHTML = html;
       return snap;
     },
     marksClear() { document.getElementById('__agent_marks')?.remove(); return { ok: true }; },
@@ -407,6 +407,7 @@
       }
       return { key, focused: describe(document.activeElement || document.body, addRef(document.activeElement || document.body)) };
     },
+    // <dev-only> (removed from the addons.mozilla.org build: runs agent-supplied code)
     pageEval({ expression, fn, ref, selector, text }) {
       // Firefox: run in the PAGE's JS world through the Xray wrapper; fall back to the isolated world.
       const el = (ref !== undefined || selector || text) ? resolve({ ref, selector, text }) : null;
@@ -419,6 +420,7 @@
       }
       return run((0, eval)(src)(el));   // CSP-blocked page eval: isolated world (DOM access, no page variables)
     },
+    // </dev-only>
     async pageFetch({ url, method = 'GET', headers = {}, body, credentials = 'include', maxChars = 30000 }) {
       const f = typeof content !== 'undefined' && content.fetch ? content.fetch.bind(content) : fetch;   // content.fetch = page origin in Firefox
       const r = await f(url, { method, headers, body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body)), credentials });

@@ -1,0 +1,46 @@
+# Publishes the Firefox / Tor Browser add-on to addons.mozilla.org on every valid push that changes it.
+# Needs repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET (https://addons.mozilla.org/developers/addon/api/key/).
+# Version = <major>.<minor> from extension-firefox/manifest.json + "." + (run number + PATCH_OFFSET), so every run is new.
+name: Firefox add-on → addons.mozilla.org
+on:
+  push:
+    branches: [main]
+    paths: ['extension-firefox/**', 'extension/page.js', 'extension/icons/**', 'scripts/build-store-xpi.sh', '.github/workflows/firefox-addon.yml']
+  workflow_dispatch:
+concurrency: { group: amo-publish, cancel-in-progress: false }
+permissions: { contents: write }
+env: { PATCH_OFFSET: '2' }
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Version
+        id: v
+        run: |
+          base=$(python3 -c "import json;v=json.load(open('extension-firefox/manifest.json'))['version'].split('.');print('.'.join(v[:2]))")
+          echo "version=$base.$(( ${{ github.run_number }} + PATCH_OFFSET ))" >> "$GITHUB_OUTPUT"
+      - name: Build store variant
+        run: scripts/build-store-xpi.sh "${{ steps.v.outputs.version }}" build
+      - name: Lint (invalid add-on = stop here)
+        run: npx -y web-ext@8 lint --source-dir build/src --self-hosted=false --warnings-as-errors=false
+      - name: Submit to addons.mozilla.org (public listing)
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          [ -n "$AMO_JWT_ISSUER" ] && [ -n "$AMO_JWT_SECRET" ] || { echo "::error::Add AMO_JWT_ISSUER and AMO_JWT_SECRET repository secrets"; exit 1; }
+          npx -y web-ext@8 sign --channel=listed --source-dir build/src --artifacts-dir build/out \
+            --amo-metadata extension-firefox/amo-metadata.json --approval-timeout 0 \
+            --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+      - name: Package for GitHub Release
+        run: cd build/src && zip -qr -X "../agent-bridge-tor-firefox-${{ steps.v.outputs.version }}.xpi" .
+      - name: GitHub Release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          v=${{ steps.v.outputs.version }}
+          gh release create "firefox-v$v" "build/agent-bridge-tor-firefox-$v.xpi" --target "$GITHUB_SHA" \
+            --title "Firefox / Tor Browser add-on $v" \
+            --notes "Submitted to addons.mozilla.org for review (public listing). Once approved, install it from addons.mozilla.org to get the Mozilla-signed build and automatic updates. Attached: the store build (unsigned) for reference. Requires the local hub: ./install.sh"

@@ -306,12 +306,14 @@ const HANDLERS = {
     try { const url = await browser.tabs.captureVisibleTab(t.windowId, { format: 'png' }); return { __image: true, data: url.split(',')[1], mimeType: 'image/png', note: `Numbers on the image = refs.\n${snap.text}` }; }
     finally { await inPage(t, 'marksClear').catch(() => {}); }
   },
+  // <dev-only>
   async evaluate(a) {
     const t = await resolveTab(a.tabId);
     const v = await inPage(t, 'pageEval', { expression: a.expression, fn: a.function, ...tgt(a) });
     const s = typeof v === 'string' ? v : JSON.stringify(v, null, 1);
     return trunc(s ?? 'undefined', a.maxChars || 30000);
   },
+  // </dev-only>
   async http_request(a) {
     const t = await resolveTab(a.tabId);
     const r = await inPage(t, 'pageFetch', { url: new URL(a.url, t.url).href, method: a.method, headers: a.headers, body: a.body, credentials: a.credentials, maxChars: a.maxChars });

@@ -69,6 +69,14 @@ developer account, generate API credentials at https://addons.mozilla.org/develo
 install `dist/signed/*.xpi`, and set `xpinstall.signatures.required` back to `true`. Unlisted signing is private and
 automatic; the add-on is not published.
 
+**Public listing + automatic updates (maintainers):** `.github/workflows/firefox-addon.yml` builds the store variant
+(`scripts/build-store-xpi.sh`: strips `<dev-only>` code such as `evaluate`), lints it with `web-ext lint`, and submits
+it to addons.mozilla.org (listed channel, metadata from `extension-firefox/amo-metadata.json`) on every push to `main`
+that touches the add-on. The version is `<major>.<minor>` from the manifest plus `run_number + PATCH_OFFSET`, so each
+run is a new version. Needs repository secrets `AMO_JWT_ISSUER` / `AMO_JWT_SECRET`. Users who install from
+addons.mozilla.org get the Mozilla-signed build and updates automatically after each review.
+
+
 Agents only see tabs they opened or that you share from the add-on's button (or all tabs if you allow it). Risky
 actions ask for approval in the page and the button popup; STOP blocks everything.
 Supported: tabs, navigation, snapshot/find/read, click/hover/type/keys/select/check/fill_form (synthesized events, not
