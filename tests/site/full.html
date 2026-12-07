@@ -1,0 +1,26 @@
+<!doctype html><html><head><title>Full Test</title>
+<style>#drop{width:150px;height:60px;border:2px dashed #888} #src{width:60px;height:30px;background:#7c3aed;color:#fff} #hiddenFile{display:none}</style></head>
+<body><h1>Everything test</h1>
+<form id="f" onsubmit="event.preventDefault(); document.getElementById('res').textContent='submitted:'+new FormData(this).get('name')+'|'+new FormData(this).get('color')+'|'+(document.getElementById('agree').checked)">
+  <label for="name">Full name</label><input id="name" name="name">
+  <label for="color">Color</label><select id="color" name="color"><option>Red</option><option>Blue</option></select>
+  <label><input type="checkbox" id="agree"> I agree</label>
+  <input type="file" id="file1" multiple onchange="document.getElementById('up1').textContent='files:'+[...this.files].map(f=>f.name+':'+f.size).join(',')">
+  <button type="button" id="pick" onclick="document.getElementById('hiddenFile').click()">Upload avatar</button>
+  <input type="file" id="hiddenFile" onchange="document.getElementById('up2').textContent='avatar:'+this.files[0].name">
+  <button type="submit">Save profile</button>
+</form>
+<div id="res"></div><div id="up1"></div><div id="up2"></div>
+<button id="al" onclick="const r=confirm('Delete everything?'); document.getElementById('dres').textContent='confirm='+r">Danger</button><div id="dres"></div>
+<div id="src" draggable="true" ondragstart="event.dataTransfer.setData('text/plain','payload')">drag me</div>
+<div id="drop" ondragover="event.preventDefault()" ondrop="event.preventDefault(); this.textContent='dropped:'+event.dataTransfer.getData('text/plain')">drop here</div>
+<table id="t"><tr><th>Item</th><th>Price</th></tr><tr><td>Apple</td><td>1.20</td></tr></table>
+<a href="/api.json" download="data.json">Download data</a>
+<my-widget></my-widget>
+<iframe id="fr" src="/frame.html" width="300" height="80"></iframe>
+<script>
+customElements.define('my-widget', class extends HTMLElement { connectedCallback(){ const s=this.attachShadow({mode:'open'}); s.innerHTML='<button id="sb" onclick="this.textContent=\'shadow clicked\'">Shadow button</button>'; }});
+console.error('test error log'); localStorage.setItem('seed','1');
+document.cookie='visible=1; path=/';
+setTimeout(()=>{ const d=document.createElement('div'); d.id='late'; d.textContent='Late content'; document.body.appendChild(d); }, 1500);
+</script></body></html>

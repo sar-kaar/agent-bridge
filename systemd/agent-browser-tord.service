@@ -1,0 +1,9 @@
+[Unit]
+Description=Private Tor for agent browser (SOCKS 127.0.0.1:9060, on demand)
+StopWhenUnneeded=yes
+
+[Service]
+ExecStartPre=/bin/mkdir -p -m 700 %t/agent-browser-tor-data
+ExecStart=/usr/sbin/tor --defaults-torrc /dev/null -f /dev/null --ignore-missing-torrc --SocksPort "127.0.0.1:9060 IsolateSOCKSAuth" --DNSPort 0 --TransPort 0 --DataDirectory %t/agent-browser-tor-data --ControlPort 0 --ClientOnly 1 --Log "notice stdout" --RunAsDaemon 0
+ExecStartPost=@KIT@/agent-browser/tor-ready
+TimeoutStartSec=150

@@ -1,0 +1,5 @@
+[Unit]
+Description=Agent Bridge hub (on demand; exits after 10 min with no browser or agent connected)
+
+[Service]
+ExecStart=@NODE@ @KIT@/hub.mjs

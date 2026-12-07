@@ -1,0 +1,4 @@
+#!/bin/sh
+# Wait until a CDP endpoint on 127.0.0.1:$1 answers.
+for i in $(seq 100); do curl -fs "http://127.0.0.1:$1/json/version" >/dev/null && exit 0; sleep 0.2; done
+exit 1

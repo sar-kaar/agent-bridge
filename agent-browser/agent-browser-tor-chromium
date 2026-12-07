@@ -1,0 +1,19 @@
+#!/bin/sh
+# Chromium routed through private Tor (SOCKS 127.0.0.1:9060). Internal CDP 9225; agents use 9224.
+[ -f "$HOME/.config/agent-browser.env" ] && . "$HOME/.config/agent-browser.env"
+BIN="${AGENT_BROWSER_BIN:-$(command -v chromium || command -v google-chrome)}"
+PROFILE="${XDG_RUNTIME_DIR:-/tmp}/agent-browser-tor-profile"   # ephemeral, wiped every start/stop
+rm -rf "$PROFILE"; mkdir -p "$PROFILE"; chmod 700 "$PROFILE"
+[ "$AGENT_BROWSER_HEADLESS" = 1 ] && H=--headless=new
+[ -z "$DISPLAY$WAYLAND_DISPLAY" ] && H=--headless=new
+EXTFLAGS=$("$(dirname "$(readlink -f "$0")")/with-extension" "$PROFILE" "Tor")
+# shellcheck disable=SC2086
+exec "$BIN" $EXTFLAGS --remote-debugging-port=9225 --remote-debugging-address=127.0.0.1 \
+  --user-data-dir="$PROFILE" --no-first-run --no-default-browser-check $H \
+  --proxy-server="socks5://127.0.0.1:9060" \
+  --host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1" \
+  --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+  --webrtc-ip-handling-policy=disable_non_proxied_udp \
+  --disable-quic --disable-background-networking --disable-sync \
+  --disable-component-update --disable-domain-reliability --no-pings \
+  --class=AgentBrowserTor

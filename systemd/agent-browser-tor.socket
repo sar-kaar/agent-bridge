@@ -1,0 +1,9 @@
+[Unit]
+Description=Agent browser over Tor - CDP socket (starts Tor+Chromium on first connection)
+
+[Socket]
+ListenStream=127.0.0.1:9224
+FreeBind=true
+
+[Install]
+WantedBy=sockets.target

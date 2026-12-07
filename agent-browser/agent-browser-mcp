@@ -1,0 +1,10 @@
+#!/bin/sh
+# Usage: agent-browser-mcp playwright|devtools|playwright-tor|devtools-tor
+# Browsers start on demand via systemd sockets: 9222 normal, 9224 over Tor.
+case "$1" in
+  playwright)     exec npx -y @playwright/mcp@latest --cdp-endpoint http://127.0.0.1:9222 ;;
+  devtools)       exec npx -y chrome-devtools-mcp@latest --browser-url=http://127.0.0.1:9222 ;;
+  playwright-tor) exec npx -y @playwright/mcp@latest --cdp-endpoint http://127.0.0.1:9224 ;;
+  devtools-tor)   exec npx -y chrome-devtools-mcp@latest --browser-url=http://127.0.0.1:9224 ;;
+  *) echo "usage: $0 playwright|devtools|playwright-tor|devtools-tor" >&2; exit 2;;
+esac

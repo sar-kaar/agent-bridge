@@ -1,0 +1,7 @@
+[Unit]
+Description=Agent browser CDP proxy (exits when idle -> Chromium stops)
+BindsTo=agent-browser-chromium.service
+After=agent-browser-chromium.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=120 127.0.0.1:9223

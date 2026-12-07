@@ -1,0 +1,17 @@
+#!/bin/sh
+# agent-browser [--tor] [status|start|stop|headless on|off|idle <seconds>|enable|disable]
+U="$HOME/.config/systemd/user"; ENV="$HOME/.config/agent-browser.env"
+N=agent-browser; PORT=9222
+[ "$1" = --tor ] && { N=agent-browser-tor; PORT=9224; shift; }
+running() { systemctl --user -q is-active $N-chromium.service; }
+case "${1:-status}" in
+  status)  printf '%s  socket: %s  browser: %s\n' "$N" "$(systemctl --user is-active $N.socket)" "$(running && echo running || echo stopped)"
+           [ "$N" = agent-browser ] && [ -z "$2" ] && exec "$0" --tor status; exit 0;;
+  start)   systemctl --user start $N.socket && curl -fs --max-time 160 http://127.0.0.1:$PORT/json/version >/dev/null && echo "$N started";;
+  stop)    systemctl --user stop $N.service $N-chromium.service; echo "$N stopped";;
+  headless) touch "$ENV"; sed -i '/AGENT_BROWSER_HEADLESS/d' "$ENV"; [ "$2" = on ] && echo AGENT_BROWSER_HEADLESS=1 >> "$ENV"; echo "headless ${2:-off} (applies next start, both browsers)";;
+  idle)    sed -i "s/--exit-idle-time=[0-9]*/--exit-idle-time=${2:?seconds}/" "$U/$N.service"; systemctl --user daemon-reload; echo "$N idle timeout ${2}s";;
+  enable)  systemctl --user enable --now $N.socket;;
+  disable) systemctl --user disable --now $N.socket; "$0" $([ $N = agent-browser-tor ] && echo --tor) stop;;
+  *) echo "usage: agent-browser [--tor] [status|start|stop|headless on|off|idle <sec>|enable|disable]"; exit 2;;
+esac

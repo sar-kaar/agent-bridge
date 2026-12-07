@@ -1,0 +1,9 @@
+[Unit]
+Description=Agent Bridge hub socket (browser extensions <-> local agents)
+
+[Socket]
+ListenStream=127.0.0.1:18765
+FreeBind=true
+
+[Install]
+WantedBy=sockets.target

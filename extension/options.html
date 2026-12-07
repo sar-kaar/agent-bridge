@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Agent Bridge</title>
+<style>
+  body { font: 13px system-ui, sans-serif; width: 340px; padding: 12px; color: #1f2937; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  label { display: block; margin: 10px 0 4px; font-weight: 600; }
+  input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 6px; }
+  .row { display: flex; gap: 8px; margin-top: 12px; }
+  button { padding: 6px 12px; cursor: pointer; }
+  #status { margin: 8px 0; padding: 6px 8px; border-radius: 4px; background: #f3f4f6; }
+  #status.ok { background: #ede9fe; color: #5b21b6; }
+  #status.bad { background: #fef3c7; color: #92400e; }
+  .hint { color: #6b7280; font-size: 12px; margin-top: 4px; }
+  .warn { color: #b91c1c; }
+</style>
+</head>
+<body>
+  <h1>Agent Bridge</h1>
+  <div id="status">checking…</div>
+
+  <label for="token">Pairing token</label>
+  <input id="token" type="password" placeholder="auto-filled; or paste: agent-bridge token">
+  <div class="hint">Filled automatically on this computer. Only paste manually if status says auto-pair is unavailable.</div>
+
+  <label for="label">Browser label (optional)</label>
+  <input id="label" type="text" placeholder="e.g. brave-main, chromium-test">
+
+  <label><input id="allowAll" type="checkbox"> Allow agents to control ALL tabs</label>
+  <div class="hint">Off (recommended): agents only see tabs in the purple <b>Agent</b> tab group. Drag a tab into that group to share it.</div>
+  <div class="hint warn" id="allWarn" hidden>Agents can now read and act on every tab, including logged-in sites.</div>
+
+  <div class="row">
+    <button id="save">Save &amp; connect</button>
+    <button id="reconnect">Reconnect</button>
+  </div>
+<script src="options.js"></script>
+</body>
+</html>

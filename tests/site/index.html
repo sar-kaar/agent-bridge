@@ -1,0 +1,9 @@
+<!doctype html><title>Bridge Test</title>
+<h1>Login test</h1>
+<input id="email" placeholder="Email"><input id="pw" type="password" aria-label="Password">
+<select id="role"><option value="u">User</option><option value="a">Admin</option></select>
+<button id="go" onclick="go()">Sign in</button><div id="out"></div>
+<script>
+console.log('page loaded ok');
+function go(){ const r=document.getElementById('role').value; document.getElementById('out').textContent='Welcome '+document.getElementById('email').value+' as '+r+' trusted='+event.isTrusted; fetch('/api.json').then(r=>r.text()).then(t=>console.log('api', t)); }
+</script>

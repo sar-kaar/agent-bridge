@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Agent Bridge</title>
+<style>
+  :root { --p: #7c3aed; --bg: #fafafa; --mut: #6b7280; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px system-ui, sans-serif; color: #111; background: var(--bg); }
+  header { position: sticky; top: 0; z-index: 2; background: #fff; border-bottom: 1px solid #e5e7eb; padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
+  header h1 { font-size: 14px; margin: 0; flex: 1; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #d1d5db; display: inline-block; }
+  .dot.on { background: #16a34a; } .dot.off { background: #dc2626; }
+  #stop { background: #dc2626; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 800; cursor: pointer; letter-spacing: .5px; }
+  #stop.resume { background: #16a34a; }
+  section { background: #fff; margin: 10px; border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--mut); margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+  .card { border: 2px solid #d97706; border-radius: 8px; padding: 8px; margin-bottom: 8px; background: #fffbeb; }
+  .card.handoff { border-color: #2563eb; background: #eff6ff; } .card.question { border-color: #059669; background: #ecfdf5; }
+  .card b { display: block; margin-bottom: 4px; } .card pre { white-space: pre-wrap; font-size: 11px; margin: 4px 0; max-height: 120px; overflow: auto; color: #374151; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  button { padding: 6px 10px; border-radius: 6px; border: 1px solid #d1d5db; background: #fff; cursor: pointer; font: 600 12px system-ui; }
+  button.pri { background: var(--p); color: #fff; border-color: var(--p); }
+  textarea, input[type=text], select { width: 100%; font: 12px system-ui; padding: 5px; border: 1px solid #d1d5db; border-radius: 5px; }
+  textarea { height: 36px; }
+  #log { max-height: 320px; overflow: auto; font: 11px/1.45 ui-monospace, monospace; }
+  #log div { padding: 2px 0; border-bottom: 1px dashed #f3f4f6; word-break: break-word; }
+  .err { color: #b91c1c; } .ask { color: #b45309; font-weight: 600; } .ctl { color: #7c3aed; font-weight: 600; }
+  .mut { color: var(--mut); font-size: 11px; }
+  label.chk { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+  .skill { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; border-bottom: 1px solid #f3f4f6; }
+  .warn { color: #b91c1c; font-weight: 600; }
+</style>
+</head>
+<body>
+  <header>
+    <span id="dot" class="dot"></span>
+    <h1>Agent Bridge <span id="ver" class="mut"></span></h1>
+    <button id="stop">STOP</button>
+  </header>
+
+  <section id="pendingSec" hidden>
+    <h2>Waiting for you</h2>
+    <div id="pending"></div>
+  </section>
+
+  <section>
+    <h2>Activity <button id="clearLog">clear</button></h2>
+    <div id="status" class="mut"></div>
+    <div id="log"></div>
+  </section>
+
+  <section>
+    <h2>Record a skill</h2>
+    <div id="recState" class="mut">Record what you do in the current tab; agents can replay it later (skill_run). Passwords are never stored.</div>
+    <div class="row">
+      <button id="recStart" class="pri">⏺ Record this tab</button>
+      <input id="recName" type="text" placeholder="skill name" style="flex:1;min-width:120px" hidden>
+      <button id="recStop" hidden>⏹ Save</button>
+    </div>
+    <div id="skills" style="margin-top:8px"></div>
+  </section>
+
+  <section>
+    <h2>Safety &amp; settings</h2>
+    <label>Ask me before
+      <select id="approvalMode">
+        <option value="risky">risky actions (submit, pay, send, delete, POST…) — recommended</option>
+        <option value="all">every action that changes something</option>
+        <option value="off">nothing (only session export, proxy, scope, clipboard)</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="notify"> Desktop notification for approvals</label>
+    <label class="chk"><input type="checkbox" id="allowAll"> Agents may control ALL tabs (not just the "Agent" group)</label>
+    <div id="allWarn" class="warn" hidden>⚠ Agents can see every tab in this profile, including email and chats.</div>
+    <label class="chk"><input type="checkbox" id="allowHistory"> Agents may search history &amp; bookmarks</label>
+    <label>Scope (security testing): allowed domains, one per line, *.example.com style. Empty = no limit.
+      <textarea id="scopeAllow" style="height:52px"></textarea></label>
+    <label>Never touch:
+      <textarea id="scopeDeny" style="height:36px"></textarea></label>
+    <div class="row"><button id="saveScope">Save scope</button></div>
+    <div id="proxy" class="mut" style="margin-top:8px"></div>
+    <div class="row"><button id="proxyClear" hidden>Clear proxy</button><a href="options.html" target="_blank"><button>Pairing / label…</button></a></div>
+  </section>
+<script src="panel.js"></script>
+</body>
+</html>

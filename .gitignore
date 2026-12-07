@@ -1,0 +1,14 @@
+node_modules/
+dist/
+agent-browser/pyenv/
+__pycache__/
+*.pyc
+tests/out/
+tests/tmp*/
+*.pem
+*.crx
+token
+*.har
+sessions/
+*.bak.*
+.env

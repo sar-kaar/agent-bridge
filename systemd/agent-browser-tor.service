@@ -1,0 +1,7 @@
+[Unit]
+Description=Agent browser over Tor - CDP proxy (exits when idle -> Chromium and Tor stop)
+BindsTo=agent-browser-tor-chromium.service
+After=agent-browser-tor-chromium.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=120 127.0.0.1:9225

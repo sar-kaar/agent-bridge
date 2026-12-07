@@ -1,0 +1,28 @@
+#!/bin/sh
+# Pack extension/ into dist/agent-bridge.crx (signed with the fixed key) and write dist/updates.xml.
+# Bump "version" in extension/manifest.json before rebuilding; Brave picks up updates automatically.
+set -e
+D="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"; KEY="$HOME/.config/agent-bridge/extension-key.pem"
+ID=$(cat "$HOME/.config/agent-bridge/extension-id")
+VER=$(python3 -c "import json;print(json.load(open('$D/extension/manifest.json'))['version'])")
+TMP=$(mktemp -d); mkdir -p "$D/dist"
+cp -r "$D/extension" "$TMP/agent-bridge"
+python3 - "$TMP/agent-bridge/manifest.json" <<'PY'
+import json,sys; p=sys.argv[1]; m=json.load(open(p))
+m.pop("key",None); m["update_url"]="http://127.0.0.1:18765/crx/updates.xml"
+json.dump(m,open(p,"w"),indent=2)
+PY
+BIN=$(command -v chromium || command -v brave-browser-stable)
+"$BIN" --headless=new --no-sandbox --user-data-dir="$TMP/profile" --pack-extension="$TMP/agent-bridge" --pack-extension-key="$KEY" >/dev/null 2>&1 || true
+[ -f "$TMP/agent-bridge.crx" ] || { echo "pack failed" >&2; exit 1; }
+mv "$TMP/agent-bridge.crx" "$D/dist/agent-bridge.crx"
+cat > "$D/dist/updates.xml" <<XML
+<?xml version='1.0' encoding='UTF-8'?>
+<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
+  <app appid='$ID'>
+    <updatecheck codebase='http://127.0.0.1:18765/crx/agent-bridge.crx' version='$VER' />
+  </app>
+</gupdate>
+XML
+rm -rf "$TMP"
+echo "built $ID v$VER -> $D/dist/agent-bridge.crx"

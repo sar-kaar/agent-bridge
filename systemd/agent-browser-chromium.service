@@ -1,0 +1,9 @@
+[Unit]
+Description=Agent browser (Chromium, on demand)
+StopWhenUnneeded=yes
+
+[Service]
+ExecStart=@KIT@/agent-browser/agent-browser-chromium
+ExecStartPost=@KIT@/agent-browser/cdp-ready 9223
+KillMode=mixed
+TimeoutStopSec=10

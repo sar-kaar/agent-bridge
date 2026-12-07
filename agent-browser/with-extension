@@ -1,0 +1,15 @@
+#!/bin/sh
+# Usage: with-extension <profile-dir> <label>
+# Prepares a keyed copy of the Agent Bridge extension inside a browser profile (so it gets this
+# install's fixed ID and auto-pairs) and prints the Chromium flags that load it.
+P="$1"; LABEL="$2"; D="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; CFG="$HOME/.config/agent-bridge"
+[ -s "$CFG/extension-key.pem" ] && [ -s "$CFG/com.agentbridge.pair.json" ] || exit 0   # bridge not installed: no flags
+E="$P/agent-bridge-ext"; rm -rf "$E"; cp -r "$D/extension" "$E"
+python3 -I - "$E" "$("$D/keytool.py" pubkey "$CFG/extension-key.pem")" "$LABEL" <<'PY'
+import json, sys, os
+e, key, label = sys.argv[1:4]
+p = os.path.join(e, "manifest.json"); m = json.load(open(p)); m["key"] = key; json.dump(m, open(p, "w"), indent=2)
+json.dump({"label": label, "allowAllTabs": True}, open(os.path.join(e, "defaults.json"), "w"))
+PY
+mkdir -p "$P/NativeMessagingHosts"; cp "$CFG/com.agentbridge.pair.json" "$P/NativeMessagingHosts/"
+printf '%s\n' "--load-extension=$E" "--disable-features=DisableLoadExtensionCommandLineSwitch"

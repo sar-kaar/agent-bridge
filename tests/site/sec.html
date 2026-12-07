@@ -1,0 +1,11 @@
+<!doctype html><html><head><title>Sec Test</title><script src="/app.js"></script></head><body>
+<h1>Account</h1>
+<input id="q" placeholder="Search"><button id="del" onclick="document.getElementById('r').textContent='account deleted'">Delete account</button>
+<div id="r"></div><div id="sink"></div><div id="late"></div>
+<script>
+window.addEventListener('message', e => { document.getElementById('sink').textContent = 'pm:' + e.data; });
+window.addEventListener('message', function noCheck(e) { console.log(e.data); });
+function render(){ document.getElementById('sink').innerHTML = decodeURIComponent(location.hash.slice(1)); }
+addEventListener('hashchange', render); render();
+fetch('/api.json?user=1').then(r => r.text());
+</script></body></html>

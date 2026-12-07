@@ -1,0 +1,9 @@
+[Unit]
+Description=Agent browser CDP socket (starts Chromium on first agent connection)
+
+[Socket]
+ListenStream=127.0.0.1:9222
+FreeBind=true
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Started by systemd (agent-browser-chromium.service). Internal CDP port 9223; agents use 9222 via socket proxy.
+[ -f "$HOME/.config/agent-browser.env" ] && . "$HOME/.config/agent-browser.env"
+BIN="${AGENT_BROWSER_BIN:-$(command -v chromium || command -v google-chrome)}"
+PROFILE="${AGENT_BROWSER_PROFILE:-$HOME/.config/agent-browser-profile}"
+mkdir -p "$PROFILE"
+[ "$AGENT_BROWSER_HEADLESS" = 1 ] && H=--headless=new
+# no display available (e.g. before desktop login) -> headless
+[ -z "$DISPLAY$WAYLAND_DISPLAY" ] && H=--headless=new
+EXTFLAGS=$("$(dirname "$(readlink -f "$0")")/with-extension" "$PROFILE" "Agent browser")
+# shellcheck disable=SC2086
+exec "$BIN" $EXTFLAGS --remote-debugging-port=9223 --remote-debugging-address=127.0.0.1 \
+  --user-data-dir="$PROFILE" --no-first-run --no-default-browser-check $H

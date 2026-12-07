@@ -1,0 +1,12 @@
+[Unit]
+Description=Agent browser over Tor (Chromium, on demand)
+StopWhenUnneeded=yes
+BindsTo=agent-browser-tord.service
+After=agent-browser-tord.service
+
+[Service]
+ExecStart=@KIT@/agent-browser/agent-browser-tor-chromium
+ExecStartPost=@KIT@/agent-browser/cdp-ready 9225
+ExecStopPost=/bin/sh -c 'rm -rf "${XDG_RUNTIME_DIR:-/tmp}/agent-browser-tor-profile"'
+KillMode=mixed
+TimeoutStopSec=10
