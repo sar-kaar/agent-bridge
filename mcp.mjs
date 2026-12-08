@@ -724,13 +724,30 @@ function jobLog(job, maxChars = 8000) {
   try { const s = fs.readFileSync(job.logPath, 'utf8'); return s.length > maxChars ? '…(earlier output trimmed)\n' + s.slice(-maxChars) : s; }
   catch { return ''; }
 }
+// Heuristic: did the worker DECLINE / flag the task rather than do it? (so the orchestrator surfaces it honestly
+// instead of relaying a refusal as if it were a real answer). A hint only — never used to bypass anything.
+function looksLikeRefusal(t) {
+  if (!t) return false;
+  const s = String(t).toLowerCase();
+  return /(i (can('| ?)?t|cannot|can not|won'?t|am (unable|not able)) (help|assist|comply|do (that|this)|continue|proceed|provide|create|write))|(against (my |our )?(policy|policies|guidelines|terms))|(i (must|have to|will) (decline|refuse|not))|(not (comfortable|able|allowed) to (help|assist|do|continue))|((this|the) (request|task|content|activity) (is|appears|seems|looks|may be).{0,40}(harmful|malicious|unsafe|disallowed|unethical|illegal|inappropriate|not allowed))|(flagged (as|for|due))|(violates .{0,25}(policy|guidelines|terms))/.test(s);
+}
+// Seconds since the job's output last grew (stall/hang detection), -1 if unknown.
+function jobIdleSecs(job) {
+  try { return Math.round((Date.now() - fs.statSync(job.logPath).mtimeMs) / 1000); } catch { return -1; }
+}
 async function jobWait(job, ms, maxChars) {
   const end = Date.now() + ms;
   while (job.status === 'running' && Date.now() < end) await napMs(500);
   const head = `job ${job.id} [${job.agent}] ${job.status}${job.code != null ? ` (exit ${job.code})` : ''}${job.error ? ` — ${job.error}` : ''}`;
   const out = jobLog(job, Math.min(Math.max(maxChars || 8000, 500), 200000));
-  if (job.status === 'running') return `${head} — still running after ${Math.round(ms / 1000)}s. Call agent_result id=${job.id} to keep waiting.\n--- output so far ---\n${out}`;
-  return `${head}\n--- output ---\n${out || '(no output captured)'}`;
+  if (job.status === 'running') {
+    const idle = jobIdleSecs(job);
+    const stall = idle > 25 ? ` NOTE: no new output for ${idle}s — it may be stuck; agent_stop id=${job.id} to end it now rather than wait for the timeout.` : '';
+    return `${head} — still running after ${Math.round(ms / 1000)}s.${stall} Call agent_result id=${job.id} to keep waiting.\n--- output so far ---\n${out}`;
+  }
+  const refused = (job.status === 'done' || job.status === 'failed') && looksLikeRefusal(out);
+  const warn = refused ? '\n\n⚠ This reads like a REFUSAL/FLAG, not a finished result. If the work is authorized it may be a false positive — do NOT treat it as the answer. Give the worker explicit authorization/scope and retry, delegate to a different agent, or do it yourself; and report the refusal to the user.' : '';
+  return `${head}${refused ? ' ⚠ worker may have declined — see note' : ''}\n--- output ---\n${out || '(no output captured)'}${warn}`;
 }
 async function agentsList() {
   const { execFileSync } = await import('node:child_process');
@@ -770,14 +787,21 @@ async function agentRunFreebuff(a) {
       tmux('send-keys', '-t', session, '-l', String(a.task));
       await napMs(400);
       tmux('send-keys', '-t', session, 'Enter');       // submit the task
-      const end = Date.now() + timeoutMs; let prev = ''; let stable = 0;
+      const end = Date.now() + timeoutMs; let prev = ''; let stable = 0; let settled = false; let died = false;
       while (Date.now() < end && job.status === 'running') {
         await napMs(3000);
-        let pane = ''; try { pane = tmux('capture-pane', '-p', '-t', session); } catch { break; }  // session gone
+        let pane = ''; try { pane = tmux('capture-pane', '-p', '-t', session); } catch { died = true; break; }  // session gone (crash/exit)
         try { fs.writeFileSync(logPath, pane); } catch {}
-        if (pane.trim() === prev.trim()) { stable++; if (stable >= 3) break; } else { stable = 0; prev = pane; }   // settled ~9s
+        if (pane.trim() === prev.trim()) { stable++; if (stable >= 3) { settled = true; break; } } else { stable = 0; prev = pane; }  // settled ~9s
       }
-      if (job.status === 'running') { job.status = 'done'; job.code = 0; job.ended = Date.now(); }
+      // Only a response that actually settled is a success. A dead session, or a timeout mid-generation, is a failure
+      // — never report a half-finished or empty TUI as "done" (that would invite a false/hallucinated result).
+      if (job.status === 'running') {
+        if (settled) { job.status = 'done'; job.code = 0; }
+        else if (died) { job.status = 'failed'; job.error = 'freebuff exited before answering (needs `freebuff login`? crashed? or no project opened)'; }
+        else { job.status = 'failed'; job.error = 'freebuff did not finish within the timeout (still generating)'; }
+        job.ended = Date.now();
+      }
     } catch (e) { job.status = 'failed'; job.error = String(e.message || e); }
     finally { try { tmux('kill-session', '-t', session); } catch {} }
   })();

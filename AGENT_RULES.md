@@ -51,3 +51,14 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
 - Reduce false positives: don't trust a worker's claim on its word. Verify independently — re-run the key check
   yourself, or delegate the same question to a second agent and compare — before reporting a finding as real. For a
   big result, pass `maxChars` to read only what you need.
+- Don't waste time or budget waiting on a dead or stuck worker. A worker that exits early is reported as `failed`/`done`
+  the instant it exits — you do NOT wait out the timeout. If `agent_result` says `failed`/`timeout`, or shows "no new
+  output for Ns" (stalled), stop waiting: `agent_stop` it, then re-delegate with a clearer task or do it yourself. Set a
+  realistic `timeout` and a short inline `wait`; poll with `agent_result` instead of blocking.
+- Never invent or guess a worker's output, and never report a job you haven't seen finish as if it had. If it's still
+  running, say so. Report only what the job's own output contains, attributed to that worker.
+- A worker may DECLINE or flag a task it misreads as harmful even when the work is authorized. agent_result marks a
+  likely refusal with a ⚠ note. When you see it: treat it as NOT a result, tell the user the worker declined, and
+  either retry with explicit in-scope authorization context, delegate to a different agent, or do it yourself. Do not
+  pass a refusal off as the answer, and never try to disable, evade, or trick any agent's or system's safety controls —
+  that's out of bounds even for authorized testing; escalate to the user instead.
