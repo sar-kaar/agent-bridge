@@ -24,10 +24,21 @@
     root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) deepAll(e.shadowRoot, sel, acc); });
     return acc;
   }
+  // Text of a <label> with the wrapped control's own content (a <select>'s options, an input's value) left out,
+  // so a label like "Language proficiency <select>…</select>" names the control "Language proficiency", not its option soup.
+  function labelTextExcluding(root, skip) {
+    let out = '';
+    for (const node of root.childNodes) {
+      if (node === skip) continue;
+      if (node.nodeType === 3) out += node.textContent;
+      else if (node.nodeType === 1) out += node.contains(skip) ? labelTextExcluding(node, skip) : (node.innerText || node.textContent || '');
+    }
+    return out;
+  }
   function label(el) {
     let n = el.getAttribute('aria-label') || '';
-    if (!n && el.getAttribute('aria-labelledby')) n = el.getAttribute('aria-labelledby').split(/\s+/).map(i => document.getElementById(i)?.innerText || '').join(' ');
-    if (!n && el.labels && el.labels.length) n = el.labels[0].innerText;
+    if (!n && el.getAttribute('aria-labelledby')) n = el.getAttribute('aria-labelledby').split(/\s+/).map(i => { const t = document.getElementById(i); return t ? (t.innerText || t.textContent || '') : ''; }).join(' ');
+    if (!n && el.labels && el.labels.length) { const t = labelTextExcluding(el.labels[0], el); n = clean(t) ? t : (el.labels[0].innerText || el.labels[0].textContent || ''); }
     if (!n) n = el.getAttribute('placeholder') || '';
     if (!n && !['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) n = el.innerText || el.textContent || '';
     if (!n && el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(el.type)) n = el.value;
@@ -215,11 +226,32 @@
     point(a) {
       const el = resolve(a);
       el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      const root = el.getRootNode(); const efp = root.elementFromPoint ? root : document;
+      const mine = (h) => h && (h === el || el.contains(h) || h.contains(el) || (h.shadowRoot && h.shadowRoot.contains(el)));
+      const name = (h) => `${h.tagName.toLowerCase()}${h.id ? '#' + h.id : ''}.${[...h.classList].slice(0, 2).join('.')} "${clean(h.innerText, 40)}"`;
+      // Try the geometric centre, then a grid of points inside the element's box, so a sticky
+      // header/sidebar/overlay over the centre sends the click to a real part of the element, not the overlay.
+      const scan = () => {
+        const r = el.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) return { blocked: efp.elementFromPoint(r.left, r.top) };
+        const fx = [0.5, 0.25, 0.75, 0.12, 0.88], fy = [0.5, 0.3, 0.7, 0.15, 0.85];
+        let blocker = null;
+        for (const py of fy) for (const px of fx) {
+          const x = r.left + r.width * px, y = r.top + r.height * py;
+          if (x < 1 || y < 1 || x > innerWidth - 1 || y > innerHeight - 1) continue;
+          const h = efp.elementFromPoint(x, y);
+          if (mine(h)) return { x, y };
+          blocker = blocker || h;
+        }
+        return { blocked: blocker };
+      };
+      let res = scan();
+      // A sticky top/bottom bar over the centre is often cleared by aligning to the opposite edge.
+      if (res.blocked) { el.scrollIntoView({ block: 'start', behavior: 'instant' }); scrollBy(0, -90); res = scan(); }
+      if (res.blocked) { el.scrollIntoView({ block: 'end', behavior: 'instant' }); res = scan(); }
       const r = el.getBoundingClientRect();
-      const x = r.left + r.width / 2, y = r.top + r.height / 2;
-      const root = el.getRootNode(); const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
-      const covered = hit && hit !== el && !el.contains(hit) && !hit.contains(el) && !(hit.shadowRoot && hit.shadowRoot.contains(el)) ? `${hit.tagName.toLowerCase()}${hit.id ? '#' + hit.id : ''}.${[...hit.classList].slice(0, 2).join('.')} "${clean(hit.innerText, 40)}"` : null;
-      return { x, y, covered, tag: el.tagName, type: el.type || '', rect: rectOf(el) };
+      if (res.blocked) return { x: r.left + r.width / 2, y: r.top + r.height / 2, covered: res.blocked ? name(res.blocked) : null, tag: el.tagName, type: el.type || '', rect: rectOf(el) };
+      return { x: res.x, y: res.y, covered: null, tag: el.tagName, type: el.type || '', rect: rectOf(el) };
     },
     focus(a) {
       const el = resolve(a);
@@ -246,7 +278,11 @@
       const opts = [...el.options];
       const picked = want.map(v => bestOption(opts.map(o => ({ o, text: clean(o.text), value: o.value })), v)?.o);
       if (picked.some(o => !o)) throw new Error(`no option like "${want.join('", "')}". Options: ` + opts.map(o => clean(o.text)).join(' | '));
-      if (el.multiple) opts.forEach(o => { o.selected = picked.includes(o); }); else el.value = picked[0].value;
+      if (el.multiple) { opts.forEach(o => { o.selected = picked.includes(o); }); }
+      else { // native setter so React/Vue controlled <select>s register the change (plain el.value= is ignored by their value tracker)
+        const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+        if (set) set.call(el, picked[0].value); else el.value = picked[0].value;
+      }
       el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
       return { selected: picked.map(o => clean(o.text)) };
     },
@@ -258,7 +294,7 @@
     },
     text(a) {
       const el = (a.ref !== undefined || a.selector || a.text) ? resolve(a) : document.body;
-      return { url: location.href, title: document.title, text: (el?.innerText || '').slice(0, a.maxChars || 20000) };
+      return { url: location.href, title: document.title, text: (el?.innerText || el?.textContent || '').slice(0, a.maxChars || 20000) };
     },
     html(a) {
       const el = (a.ref !== undefined || a.selector || a.text) ? resolve(a) : document.documentElement;
@@ -280,13 +316,14 @@
       const sel = '[role=option], [role=menuitemradio], [role=menuitem], [role=treeitem], [data-automation-id=promptOption], [data-automation-id*=menuItem], .select__option, [class*="option" i][id*="option" i], li[data-value], ul[role=listbox] > li';
       const els = deepAll(document, sel).filter(visible);
       if (!els.length) return { open: false };
-      const hit = bestOption(els.map(e => ({ o: e, text: clean(e.innerText || e.getAttribute('aria-label') || '', 120), value: e.getAttribute('data-value') || '' })), value);
-      if (!hit) return { open: true, options: els.slice(0, 40).map(e => clean(e.innerText || e.getAttribute('aria-label') || '', 60)).filter(Boolean) };
+      const otext = (e) => e.innerText || e.getAttribute('aria-label') || e.textContent || '';
+      const hit = bestOption(els.map(e => ({ o: e, text: clean(otext(e), 120), value: e.getAttribute('data-value') || '' })), value);
+      if (!hit) return { open: true, options: els.slice(0, 40).map(e => clean(otext(e), 60)).filter(Boolean) };
       return { open: true, ref: addRef(hit.o), text: hit.text };
     },
     check({ text, textGone, selector, selectorGone, urlContains }) {
       const norm = (x) => String(x || '').toLowerCase().replace(/\s+/g, ' ');
-      let body = document.body?.innerText || '';
+      let body = document.body?.innerText || document.body?.textContent || '';
       if (text || textGone) for (const h of deepAll(document, '*')) if (h.shadowRoot) body += ' ' + (h.shadowRoot.textContent || '');
       body = norm(body);
       const has = (t) => body.includes(norm(t).trim());

@@ -357,6 +357,12 @@ const modMask = (list = []) => list.reduce((m, k) => m | (MODS[String(k).toLower
 async function clickTarget(tab, a) {
   const p = await targetPoint(tab, a);
   if (p.untrustedOnly) { await inPage(tab, 'jsClick', tgt(a), a.frameId); return { note: ' (nested frame: used DOM click, isTrusted=false)' }; }
+  // No trustworthy point lands on the element itself — an overlay sits on top, or the box is zero-size/a wrapper.
+  // For a plain left click, dispatch it on the element so its own handler fires, instead of clicking the overlay.
+  if (p.covered && !a.double && (a.button || 'left') === 'left' && !(a.modifiers && a.modifiers.length)) {
+    await inPage(tab, 'jsClick', tgt(a), a.frameId);
+    return { note: ` (DOM click on the element: a real click was blocked by ${p.covered})` };
+  }
   const d = await mouseAt(tab.id, p.x, p.y, { clicks: a.double ? 2 : 1, button: a.button || 'left', modifiers: modMask(a.modifiers) });
   return { dialog: d, covered: p.covered };
 }

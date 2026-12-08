@@ -12,6 +12,13 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
 - If a ref is stale, the error includes the current page: use the new refs.
 - Dropdowns (native or custom, e.g. Workday): `select_option` with the visible option text. Radios/checkboxes:
   `set_checked` or `click` the label.
+- Fill fields and pick options with the real tools (`fill` / `fill_form` / `select_option` / `set_checked` / `click`),
+  NEVER by setting `.value` or dispatching events through `evaluate`. React/Vue/Workday track their own state and
+  ignore a raw `el.value = …`, so the form looks filled but stays invalid and the next button silently does nothing.
+  `evaluate` is for reading the page, not driving it.
+- A button that "does nothing" is almost always a form that is still invalid (a field set the wrong way, or a required
+  field missed), or an overlay — not a broken click. `click` already falls back to a direct DOM click when an overlay
+  covers the target. Re-read the page and check every required field before retrying the same button.
 - Waiting: `wait_for` with `text` (case-insensitive, default 30s). If it times out, read the page instead of waiting again.
 - Logins, CAPTCHAs, 2FA: `handoff` (if it answers "still waiting", call `wait_user`). Never type the user's passwords.
 - Files: `download` with `savePath` saves exactly where you choose (no dialog). A native Save/Open dialog open?
