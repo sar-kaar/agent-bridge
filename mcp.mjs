@@ -708,12 +708,27 @@ function terminalList() {
 // their own configs. No key, token or credential is ever read, stored or passed by agent-bridge. Workers are
 // spawned with AGENT_BRIDGE_NO_ORCHESTRATOR=1, and the orchestrator tools are hidden under that flag, so a
 // worker cannot spawn more workers (one level deep, no runaway fan-out). NO_ORCH is defined near ENABLED above.
+// cwd handling differs per agent (verified on the system): opencode's `run` talks to a shared background service
+// with its OWN directory and ignores the spawn cwd, so it needs --standalone (a private server in the spawn cwd);
+// kilo/kilocode take an explicit --dir; cline honours the spawn cwd directly.
 const AGENTS = {
-  opencode: { bin: 'opencode', args: (task) => ['run', task] },
-  kilo:     { bin: 'kilo',     args: (task) => ['run', task] },
-  kilocode: { bin: 'kilocode', args: (task) => ['run', task] },        // same binary as kilo
-  cline:    { bin: 'cline',    args: (task) => [task, '--json'] },      // cline runs in yolo/act mode by default
+  opencode: { bin: 'opencode', args: (task, cwd) => ['run', '--standalone', task] },
+  kilo:     { bin: 'kilo',     args: (task, cwd) => ['run', '--dir', cwd, task] },
+  kilocode: { bin: 'kilocode', args: (task, cwd) => ['run', '--dir', cwd, task] },   // same binary family as kilo
+  cline:    { bin: 'cline',    args: (task, cwd) => [task, '--json'] },              // cline runs in yolo/act mode by default
 };
+// cline --json is a raw event stream; the real answer is the final run_result/done text. Pull just that out.
+function parseClineJson(s) {
+  let text = '';
+  for (const line of s.split('\n')) {
+    const t = line.trim(); if (t[0] !== '{') continue;
+    try { const o = JSON.parse(t);
+      if (o.type === 'run_result' && typeof o.text === 'string') text = o.text;
+      else if (o.type === 'agent_event' && o.event && o.event.type === 'done' && typeof o.event.text === 'string') text = o.event.text;
+    } catch {}
+  }
+  return text.trim();
+}
 // freebuff's CLI has no "run a task and exit" mode — it's an interactive TUI (project picker, then a chat prompt).
 // We drive it headlessly inside a tmux session: open the project (Enter), type the task, submit, then read the pane
 // until it stops changing. Best-effort (the TUI can change between versions); output includes some UI chrome.
@@ -721,8 +736,11 @@ const JOBS = new Map();
 let jobSeq = 0;
 const JOBS_DIR = path.join(HOME, '.cache', 'agent-bridge', 'agent-jobs');
 function jobLog(job, maxChars = 8000) {
-  try { const s = fs.readFileSync(job.logPath, 'utf8'); return s.length > maxChars ? '…(earlier output trimmed)\n' + s.slice(-maxChars) : s; }
-  catch { return ''; }
+  try {
+    let s = fs.readFileSync(job.logPath, 'utf8');
+    if (job && job.agent === 'cline') { const a = parseClineJson(s); if (a) s = a; }   // raw event stream → final answer
+    return s.length > maxChars ? '…(earlier output trimmed)\n' + s.slice(-maxChars) : s;
+  } catch { return ''; }
 }
 // Heuristic: did the worker DECLINE / flag the task rather than do it? (so the orchestrator surfaces it honestly
 // instead of relaying a refusal as if it were a real answer). A hint only — never used to bypass anything.
@@ -834,7 +852,7 @@ async function agentRun(a) {
   const cwd = a.cwd ? expand(a.cwd) : HOME;
   if (!fs.existsSync(cwd)) { fs.closeSync(fd); throw new Error(`cwd does not exist: ${cwd}`); }
   const env = { ...process.env, AGENT_BRIDGE_NO_ORCHESTRATOR: '1' };
-  const child = spawn(spec.bin, spec.args(String(a.task)), { cwd, env, stdio: ['ignore', fd, fd], detached: true });
+  const child = spawn(spec.bin, spec.args(String(a.task), cwd), { cwd, env, stdio: ['ignore', fd, fd], detached: true });
   const job = { id, agent: a.agent, task: String(a.task), pid: child.pid, logPath, cwd, status: 'running', started: Date.now(), code: null };
   JOBS.set(id, job);
   child.on('exit', (code, signal) => { if (job.status === 'running') { job.status = code === 0 ? 'done' : 'failed'; } job.code = code; job.signal = signal; job.ended = Date.now(); try { fs.closeSync(fd); } catch {} if (job.timer) clearTimeout(job.timer); });
