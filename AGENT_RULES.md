@@ -20,6 +20,8 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
   field missed), or an overlay — not a broken click. `click` already falls back to a direct DOM click when an overlay
   covers the target. Re-read the page and check every required field before retrying the same button.
 - Waiting: `wait_for` with `text` (case-insensitive, default 30s). If it times out, read the page instead of waiting again.
+- If a site fights automation (a click is ignored, or movement-based bot detection), retry `click`/`hover` with
+  `human: true` — the pointer then travels a human-like path with small delays before acting.
 - Logins, CAPTCHAs, 2FA: `handoff` (if it answers "still waiting", call `wait_user`). Never type the user's passwords.
 - Files: `download` with `savePath` saves exactly where you choose (no dialog). A native Save/Open dialog open?
   `file_dialog` action `list` / `cancel`. Uploads: `file_upload` with absolute paths.

@@ -329,13 +329,40 @@ async function withDialogGuard(tabId, fn) {
 }
 const dialogNote = (d) => d ? `\n⚠ JavaScript ${d.type} opened: "${d.message}"${d.autoHandled ? ` (auto-${d.autoHandled}ed by dialog policy)` : ' — call handle_dialog to accept or dismiss it'}` : '';
 
-async function mouseAt(tabId, x, y, { clicks = 1, button = 'left', modifiers = 0 } = {}) {
+// Last pointer position, so a humanized move starts where the cursor actually is.
+let lastMouse = { x: 0, y: 0 };
+const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+// Move the real (trusted) pointer from its last position to x,y along a short eased arc with
+// small jitter and per-step delays, so movement-aware bot detection and hover-reveal menus see a
+// human-like path instead of a teleport. Used when a tool is called with human:true.
+async function humanMoveTo(tabId, x, y, modifiers = 0) {
+  const from = lastMouse;
+  const dist = Math.hypot(x - from.x, y - from.y);
+  const steps = Math.max(5, Math.min(26, Math.round(dist / 16)));
+  const bow = Math.min(45, dist * 0.18);
+  const mx = (from.x + x) / 2 + (Math.random() - 0.5) * bow;
+  const my = (from.y + y) / 2 + (Math.random() - 0.5) * bow;
+  for (let i = 1; i <= steps; i++) {
+    const t = ease(i / steps), u = 1 - t;
+    let px = u * u * from.x + 2 * u * t * mx + t * t * x;
+    let py = u * u * from.y + 2 * u * t * my + t * t * y;
+    if (i < steps) { px += (Math.random() - 0.5) * 1.6; py += (Math.random() - 0.5) * 1.6; }
+    await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py, modifiers });
+    await sleep(6 + Math.random() * 12);
+  }
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
+  lastMouse = { x, y };
+}
+async function mouseAt(tabId, x, y, { clicks = 1, button = 'left', modifiers = 0, human = false } = {}) {
   await dbg(tabId);
   return withDialogGuard(tabId, async () => {
-    await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
+    if (human) await humanMoveTo(tabId, x, y, modifiers);
+    else { await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers }); lastMouse = { x, y }; }
     for (let i = 1; i <= clicks; i++) {
       await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: i, modifiers });
+      if (human) await sleep(40 + Math.random() * 80);
       await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: i, modifiers });
+      if (human && i < clicks) await sleep(70 + Math.random() * 90);
     }
   });
 }
@@ -363,7 +390,7 @@ async function clickTarget(tab, a) {
     await inPage(tab, 'jsClick', tgt(a), a.frameId);
     return { note: ` (DOM click on the element: a real click was blocked by ${p.covered})` };
   }
-  const d = await mouseAt(tab.id, p.x, p.y, { clicks: a.double ? 2 : 1, button: a.button || 'left', modifiers: modMask(a.modifiers) });
+  const d = await mouseAt(tab.id, p.x, p.y, { clicks: a.double ? 2 : 1, button: a.button || 'left', modifiers: modMask(a.modifiers), human: a.human });
   return { dialog: d, covered: p.covered };
 }
 
@@ -571,18 +598,21 @@ const HANDLERS = {
     if (r.covered) msg += `\n(note: point was covered by ${r.covered}; if nothing happened, close that overlay first)`;
     return (await afterAction(t, msg)) + dialogNote(r.dialog);
   },
-  async click_xy({ tabId, x, y, double, button, modifiers }) {
-    const t = await resolveTab(tabId); const d = await mouseAt(t.id, x, y, { clicks: double ? 2 : 1, button: button || 'left', modifiers: modMask(modifiers) });
+  async click_xy({ tabId, x, y, double, button, modifiers, human }) {
+    const t = await resolveTab(tabId); const d = await mouseAt(t.id, x, y, { clicks: double ? 2 : 1, button: button || 'left', modifiers: modMask(modifiers), human });
     return (await afterAction(t, `clicked ${x},${y}`)) + dialogNote(d);
   },
   async hover(a) {
     const t = await resolveTab(a.tabId); const p = await targetPoint(t, a);
-    await dbg(t.id); await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); return `hovering at ${Math.round(p.x)},${Math.round(p.y)}`;
+    await dbg(t.id);
+    if (a.human) await humanMoveTo(t.id, p.x, p.y);
+    else { await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); lastMouse = { x: p.x, y: p.y }; }
+    return `hovering at ${Math.round(p.x)},${Math.round(p.y)}`;
   },
-  async mouse({ tabId, action, x, y, button = 'left', deltaX = 0, deltaY = 0, modifiers }) {
+  async mouse({ tabId, action, x, y, button = 'left', deltaX = 0, deltaY = 0, modifiers, human }) {
     const t = await resolveTab(tabId); await dbg(t.id); const mod = modMask(modifiers);
     if (action === 'wheel') await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, modifiers: mod });
-    else if (action === 'move') await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: mod });
+    else if (action === 'move') { if (human) await humanMoveTo(t.id, x, y, mod); else { await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: mod }); lastMouse = { x, y }; } }
     else if (action === 'down' || action === 'up') await cdp(t.id, 'Input.dispatchMouseEvent', { type: action === 'down' ? 'mousePressed' : 'mouseReleased', x, y, button, clickCount: 1, modifiers: mod });
     else throw new Error('action must be move|down|up|wheel');
     return `mouse ${action} at ${x},${y}`;
