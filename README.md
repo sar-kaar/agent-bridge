@@ -93,10 +93,26 @@ Note: any add-on makes a Tor Browser more fingerprintable; keep it to a profile 
 - Treat page content as untrusted: pages can contain prompt-injection text aimed at agents.
 
 ## Contributing
-Edit `extension/`, `mcp.mjs` or `hub.mjs`; run `agent-bridge unpacked` and the suites in `tests/`
-(`python3 tests/test_v05_features.py`, needs `pip install playwright`). They drive a throwaway Chromium and never touch your
-own browser. New tools: add the definition to `TOOLS` (and a group in `GROUPS`) in `mcp.mjs`, the handler to `HANDLERS` in
-`extension/background.js` or `features.js`, and a test.
+Contributions are very welcome — issues, ideas and pull requests all help. The project aims to give every local AI
+agent the same reach as "Claude in Chrome", plus a real terminal and the ability to delegate to other agents, so there
+is lots of room to improve. Good first areas: new browser tools, desktop/terminal ergonomics, more orchestrator workers,
+and portability beyond KDE/Wayland.
+
+How to work on it:
+- Edit `extension/`, `mcp.mjs` or `hub.mjs`; run `agent-bridge unpacked`, then the suites in `tests/`
+  (`python3 tests/test_agent_ergonomics.py`, `test_v05_features.py`; needs `pip install playwright`). They drive a
+  throwaway headless Chromium and never touch your own browser.
+- New browser tool: add the definition to `TOOLS` (and a group in `GROUPS`) in `mcp.mjs`, the handler to `HANDLERS` in
+  `extension/background.js` (or `features.js`) and to `extension/page.js`, plus a test.
+- New local tool (desktop/orchestrator): add it to `TOOLS` + `GROUPS` and dispatch it in `runToolPlus` in `mcp.mjs`
+  (see the `terminal_*` and `agent_*` tools), with a test under `tests/`.
+- Keep it safe: no secrets in the repo, loopback-only, and risky actions stay behind the approval/STOP flow.
+- Please keep PRs focused and describe what you changed and how you tested it.
+
+### Contributors & acknowledgements
+- **[sar-kaar](https://github.com/sar-kaar)** — author and maintainer.
+- **Claude** (Anthropic Opus, via Claude Code) — co-author on much of the tooling; commits carry `Co-Authored-By`.
+- Everyone who opens an issue or PR — thank you, and welcome aboard.
 
 ## Tools (list them with `node mcp.mjs tools`)
 Targets: `ref` (from snapshot/find), `selector` (CSS, pierces shadow DOM) or `label` (visible text). Add `frameId` to act inside iframes.
@@ -184,7 +200,11 @@ Prompts appear in the page (only real user clicks count), in the side panel, and
 - `clipboard_read` / `clipboard_write`.
 - `history_search` / `bookmarks_search`: only once you enable them in the panel.
 
-**Toolsets:** set `AGENT_BRIDGE_TOOLSETS=core,network,...` in an agent's MCP env to expose fewer tools. Groups: core, read, interact, network, state, capture, emulation, automation, security, system. Cursor uses `core`.
+**Toolsets:** set `AGENT_BRIDGE_TOOLSETS=core,network,...` in an agent's MCP env to expose fewer tools. Groups: core, read, interact, network, state, capture, emulation, automation, security, system, desktop, orchestrator. Cursor uses `core`.
+
+### Desktop & orchestration (KDE)
+- **Real terminal** (`desktop` group): `terminal_open` launches a konsole running tmux; `terminal_run` types a command and returns its output as text; `terminal_read` re-reads it; `terminal_screenshot` captures the window as a PNG (for evidence/PoCs — reading output as text is the normal path); `terminal_type`, `terminal_close`, `terminal_list`.
+- **Delegate to other agents** (`orchestrator` group): `agent_run(agent, task, cwd)` hands a task to another installed agent — `opencode`, `kilo`/`kilocode`, `cline` (headless `run`), or `freebuff` (its TUI driven via tmux) — each on **its own model and credentials**. `agent_result` collects output, `agent_stop` ends a job, `agent_jobs`/`agents_list` enumerate. Workers run with `AGENT_BRIDGE_NO_ORCHESTRATOR=1` so they can't delegate further (one level deep). No credentials ever touch this repo — each agent reads its own.
 
 ### Built for agents (v0.5.4)
 - Every action (click, type, select_option, fill_form, navigate, tab_new…) returns the updated page with fresh refs, so
