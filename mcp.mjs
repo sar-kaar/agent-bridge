@@ -787,12 +787,21 @@ async function agentRunFreebuff(a) {
       tmux('send-keys', '-t', session, '-l', String(a.task));
       await napMs(400);
       tmux('send-keys', '-t', session, 'Enter');       // submit the task
-      const end = Date.now() + timeoutMs; let prev = ''; let stable = 0; let settled = false; let died = false;
+      // Done-detection: freebuff shows a live "working… 4m52s ■ Esc" spinner whose timer ticks every second, so the
+      // pane never stops changing while it thinks — raw "no change" never fires. So we track the busy→idle transition:
+      // once it has been busy, the moment the busy indicator is gone and the pane holds still, the answer is in.
+      const busyRe = /working[.…]|esc to interrupt|[■◼▪] *esc|\bthinking\b|\besc to cancel\b/i;
+      const end = Date.now() + timeoutMs; let prev = ''; let idle = 0; let flat = 0; let sawBusy = false; let settled = false; let died = false;
       while (Date.now() < end && job.status === 'running') {
         await napMs(3000);
         let pane = ''; try { pane = tmux('capture-pane', '-p', '-t', session); } catch { died = true; break; }  // session gone (crash/exit)
         try { fs.writeFileSync(logPath, pane); } catch {}
-        if (pane.trim() === prev.trim()) { stable++; if (stable >= 3) { settled = true; break; } } else { stable = 0; prev = pane; }  // settled ~9s
+        const busy = busyRe.test(pane);
+        const same = pane.trim() === prev.trim();
+        if (busy) { sawBusy = true; idle = 0; flat = 0; prev = pane; }
+        else if (sawBusy) { idle++; if (idle >= 2) { settled = true; break; } }            // was working, now idle ⇒ finished (~6s)
+        else if (same) { flat++; if (flat >= 4) { settled = true; break; } }                // very fast answer we never caught as busy (~12s)
+        else { flat = 0; prev = pane; }
       }
       // Only a response that actually settled is a success. A dead session, or a timeout mid-generation, is a failure
       // — never report a half-finished or empty TUI as "done" (that would invite a false/hallucinated result).
