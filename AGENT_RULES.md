@@ -44,6 +44,12 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
 - You can hand long, repetitive or parallel work to another local agent (opencode, kilo, kilocode, cline, freebuff)
   with `agent_run(agent, task, cwd)` — each runs autonomously on ITS OWN model and credentials, so it saves your
   budget, not spends it. `agents_list` shows which are installed; `agent_result` collects output; `agent_stop` ends one.
+- PRIVACY — these workers run on EXTERNAL, often FREE third-party models (the task text leaves this machine). NEVER put
+  secrets, passwords, API tokens, SSH/server logins, raw logs, or customer/student/employee/PII data — or the contents
+  of private files — into a delegated task. Delegate only generic, reusable work (e.g. "write a log-scanner script that
+  flags X"), then run the result against the sensitive data YOURSELF. When in doubt, do the data-touching step yourself.
+- Pass the real project `cwd` — workers don't all inherit it (opencode/kilo needed explicit fixes); if a worker writes
+  files to the wrong place, move them out and review before use, and don't let a worker loose near private files.
 - Give a clear, self-contained task and the project `cwd`. Then REVIEW what comes back — these agents act on their own
   (cline auto-approves), so verify their result and watch for mistakes/false positives before you rely on it or act.
 - You decide and are accountable for the outcome; a delegated agent is a worker, not the authority. A worker cannot
