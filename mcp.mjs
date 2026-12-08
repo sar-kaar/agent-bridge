@@ -250,9 +250,9 @@ const TOOLS = [
   ['terminal_close', 'Close a terminal you opened (its tmux session and konsole window). Omit id to close all you opened.', S({ id: Str('terminal id; omit for all') })],
   ['terminal_list', 'List the terminals you opened in this session.', S({})],
   // orchestrator: delegate heavy/repetitive work to other local CLI agents, each on its own model + credentials
-  ['agents_list', 'List the other AI coding agents you can delegate work to (opencode, kilo, kilocode, cline, freebuff) and whether each is installed. Each runs on ITS OWN model and credentials — use them to offload long, repetitive or parallel work, then review their output yourself.', S({})],
-  ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. Give a clear, self-contained task and a cwd (the project directory). These agents act on their own (cline auto-approves actions), so delegate deliberately and review their output for mistakes/false positives before acting on it. It costs that agent\'s tokens, not yours.', S({ agent: Str('opencode | kilo | kilocode | cline', ['opencode', 'kilo', 'kilocode', 'cline']), task: Str('the full, self-contained instruction'), cwd: Str('working directory (the project); defaults to home'), wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)') }, ['agent', 'task'])],
-  ['agent_result', 'Get the status and output of a delegated agent job (from agent_run). Waits up to ~40s for it to finish; call again while it says still running.', S({ id: Str('job id'), wait: N('seconds to wait, 0-50 (default 40)') }, ['id'])],
+  ['agents_list', 'List the other AI coding agents you can delegate work to (opencode, kilo, kilocode, cline) and whether each is installed. Each runs on ITS OWN model and credentials — use them to offload long, repetitive or parallel work, then review their output yourself.', S({})],
+  ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. Give a clear, self-contained task and a cwd (the project directory). These agents act on their own (cline auto-approves actions), so delegate deliberately and review their output for mistakes/false positives before acting on it. It costs that agent\'s tokens, not yours.', S({ agent: Str('opencode | kilo | kilocode | cline', ['opencode', 'kilo', 'kilocode', 'cline']), task: Str('the full, self-contained instruction'), cwd: Str('working directory (the project); defaults to home'), wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)'), maxChars: N('cap the output text returned (default 8000)') }, ['agent', 'task'])],
+  ['agent_result', 'Get the status and output of a delegated agent job (from agent_run). Waits up to ~40s for it to finish; call again while it says still running.', S({ id: Str('job id'), wait: N('seconds to wait, 0-50 (default 40)'), maxChars: N('cap the output text returned (default 8000)') }, ['id'])],
   ['agent_stop', 'Stop a delegated agent job (omit id to stop all).', S({ id: Str('job id; omit for all') })],
   ['agent_jobs', 'List the delegated agent jobs in this session and their status.', S({})],
 ];
@@ -695,11 +695,11 @@ function jobLog(job, maxChars = 8000) {
   try { const s = fs.readFileSync(job.logPath, 'utf8'); return s.length > maxChars ? '…(earlier output trimmed)\n' + s.slice(-maxChars) : s; }
   catch { return ''; }
 }
-async function jobWait(job, ms) {
+async function jobWait(job, ms, maxChars) {
   const end = Date.now() + ms;
   while (job.status === 'running' && Date.now() < end) await napMs(500);
   const head = `job ${job.id} [${job.agent}] ${job.status}${job.code != null ? ` (exit ${job.code})` : ''}${job.error ? ` — ${job.error}` : ''}`;
-  const out = jobLog(job);
+  const out = jobLog(job, Math.min(Math.max(maxChars || 8000, 500), 200000));
   if (job.status === 'running') return `${head} — still running after ${Math.round(ms / 1000)}s. Call agent_result id=${job.id} to keep waiting.\n--- output so far ---\n${out}`;
   return `${head}\n--- output ---\n${out || '(no output captured)'}`;
 }
@@ -738,13 +738,13 @@ async function agentRun(a) {
   const timeoutS = Math.min(Math.max(a.timeout || 1800, 30), 7200);
   job.timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} try { child.kill('SIGKILL'); } catch {} if (job.status === 'running') { job.status = 'timeout'; job.ended = Date.now(); } }, timeoutS * 1000);
   const waitS = a.wait === undefined ? 40 : Math.min(Math.max(a.wait, 0), 50);
-  return `started ${a.agent} job ${id} (cwd ${cwd}, timeout ${timeoutS}s).\n` + await jobWait(job, waitS * 1000);
+  return `started ${a.agent} job ${id} (cwd ${cwd}, timeout ${timeoutS}s).\n` + await jobWait(job, waitS * 1000, a.maxChars);
 }
 async function agentResult(a) {
   const job = JOBS.get(String(a.id));
   if (!job) throw new Error(`no job "${a.id}" (jobs: ${[...JOBS.keys()].join(', ') || 'none'}).`);
   const waitS = a.wait === undefined ? 40 : Math.min(Math.max(a.wait, 0), 50);
-  return jobWait(job, waitS * 1000);
+  return jobWait(job, waitS * 1000, a.maxChars);
 }
 function agentStop(a) {
   const ids = a.id != null ? [String(a.id)] : [...JOBS.keys()];

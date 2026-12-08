@@ -48,3 +48,6 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
   (cline auto-approves), so verify their result and watch for mistakes/false positives before you rely on it or act.
 - You decide and are accountable for the outcome; a delegated agent is a worker, not the authority. A worker cannot
   delegate further (orchestration is one level deep).
+- Reduce false positives: don't trust a worker's claim on its word. Verify independently — re-run the key check
+  yourself, or delegate the same question to a second agent and compare — before reporting a finding as real. For a
+  big result, pass `maxChars` to read only what you need.
