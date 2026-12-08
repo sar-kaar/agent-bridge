@@ -851,7 +851,9 @@ async function agentRun(a) {
   const fd = fs.openSync(logPath, 'w');
   const cwd = a.cwd ? expand(a.cwd) : HOME;
   if (!fs.existsSync(cwd)) { fs.closeSync(fd); throw new Error(`cwd does not exist: ${cwd}`); }
-  const env = { ...process.env, AGENT_BRIDGE_NO_ORCHESTRATOR: '1' };
+  // PWD must be set too: Node's spawn({cwd}) changes the real working directory but leaves the inherited PWD env var
+  // stale, and some agents (opencode) read $PWD rather than the actual cwd — without this they run in the wrong folder.
+  const env = { ...process.env, PWD: cwd, AGENT_BRIDGE_NO_ORCHESTRATOR: '1' };
   const child = spawn(spec.bin, spec.args(String(a.task), cwd), { cwd, env, stdio: ['ignore', fd, fd], detached: true });
   const job = { id, agent: a.agent, task: String(a.task), pid: child.pid, logPath, cwd, status: 'running', started: Date.now(), code: null };
   JOBS.set(id, job);
