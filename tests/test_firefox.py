@@ -1,3 +1,4 @@
+J = lambda txt: __import__("json").loads(txt.split("\n\n--- page")[0])
 import json, subprocess, os, time, tempfile, http.server, threading, functools, shutil, sys
 S=os.path.dirname(os.path.abspath(__file__)); R=os.path.dirname(S)  # usage: python3 tests/test_firefox.py [firefox-binary]; run `agent-bridge build-xpi` first
 FF=sys.argv[1] if len(sys.argv)>1 else "firefox-esr"
@@ -31,7 +32,7 @@ def tool(n, expect=None, err=False, **a):
     print(("PASS " if ok else "FAIL ")+f"{n:16} {json.dumps(a)[:55]:57} -> {t[:150].replace(chr(10),' | ')}"); return t
 rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}})
 tool("browsers_list", expect="Firefox")
-tid=json.loads(tool("tab_new", expect="full.html", url="http://127.0.0.1:18999/full.html"))["tabId"]; T=dict(tabId=tid)
+tid=J(tool("tab_new", expect="full.html", url="http://127.0.0.1:18999/full.html"))["tabId"]; T=dict(tabId=tid)
 tool("snapshot", expect="[1]", **T)
 tool("find", expect="button", role="button", **T)
 tool("get_markdown", expect="URL:", **T)

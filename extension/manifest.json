@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Agent Bridge",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Lets your local AI agents (via MCP) control tabs in this browser's \"Agent\" tab group \u2014 with a mission-control side panel, approvals, STOP button and recorder. Connects only to 127.0.0.1.",
   "minimum_chrome_version": "120",
   "permissions": [

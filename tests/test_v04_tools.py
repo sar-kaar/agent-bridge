@@ -1,3 +1,4 @@
+J = lambda txt: __import__("json").loads(txt.split("\n\n--- page")[0])
 import json, subprocess, sys, time, os, tempfile, http.server, threading, functools, shutil
 from playwright.sync_api import sync_playwright
 S=os.path.dirname(os.path.abspath(__file__)); ROOT=os.path.dirname(S); EXT=os.path.expanduser("~/.local/share/agent-bridge/extension")  # run `agent-bridge unpacked` first
@@ -9,9 +10,19 @@ with sync_playwright() as p:
     prof=tempfile.mkdtemp(dir=S); os.makedirs(prof+"/NativeMessagingHosts")
     shutil.copy(os.path.expanduser("~/.config/agent-bridge/com.agentbridge.pair.json"), prof+"/NativeMessagingHosts/")
     ctx=p.chromium.launch_persistent_context(prof, headless=True, channel="chromium", accept_downloads=True, args=[f"--disable-extensions-except={EXT}",f"--load-extension={EXT}"])
+    ctx.on("page", lambda pg: pg.on("dialog", lambda d: None))   # leave dialogs to Agent Bridge (Playwright would auto-dismiss)
     ctx.on("page", lambda pg: pg.on("dialog", lambda d: None))  # stop Playwright auto-dismissing dialogs
     time.sleep(4)
-    mcp=subprocess.Popen(["node",os.path.join(ROOT,"mcp.mjs")],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env={**os.environ,"AGENT_BRIDGE_OUT_DIR":S+"/out"})
+    env={**os.environ,"AGENT_BRIDGE_OUT_DIR":S+"/out"}
+    test_id=None
+    for _ in range(40):   # pin to the test browser so the user's real browsers are never touched
+        st=subprocess.run(["node",os.path.join(ROOT,"mcp.mjs"),"status"],capture_output=True,text=True,env=env).stdout
+        ids=[l.split()[0] for l in st.splitlines() if "Chromium" in l]
+        if ids: test_id=ids[-1]; break
+        time.sleep(0.5)
+    assert test_id, "test browser did not connect"
+    env["AGENT_BRIDGE_BROWSER"]=test_id
+    mcp=subprocess.Popen(["node",os.path.join(ROOT,"mcp.mjs")],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env=env)
     n=[0]
     def rpc(method,params=None):
         n[0]+=1; mcp.stdin.write(json.dumps({"jsonrpc":"2.0","id":n[0],"method":method,"params":params or {}})+"\n"); mcp.stdin.flush()
@@ -26,7 +37,7 @@ with sync_playwright() as p:
     print("tools:",len(rpc("tools/list")["result"]["tools"]))
     EXT_ID=open(os.path.expanduser("~/.config/agent-bridge/extension-id")).read().strip()
     _pn=ctx.new_page(); _pn.goto(f"chrome-extension://{EXT_ID}/panel.html"); _pn.select_option("#approvalMode","off"); time.sleep(0.5)
-    tid=json.loads(tool("tab_new",url="http://127.0.0.1:18999/full.html"))["tabId"]
+    tid=J(tool("tab_new",url="http://127.0.0.1:18999/full.html"))["tabId"]
     T=dict(tabId=tid)
     tool("snapshot", expect="Shadow button", show=60, **T)
     tool("find", expect="button", text="Save profile", **T)

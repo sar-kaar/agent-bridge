@@ -1,3 +1,4 @@
+J = lambda txt: __import__("json").loads(txt.split("\n\n--- page")[0])
 import json, subprocess, time, os, tempfile, shutil, http.server, threading, functools
 S=os.path.dirname(os.path.abspath(__file__)); ROOT=os.path.dirname(S); EXT=os.path.expanduser("~/.local/share/agent-bridge/extension")  # run `agent-bridge unpacked` first
 srv=http.server.ThreadingHTTPServer(("127.0.0.1",18999),functools.partial(http.server.SimpleHTTPRequestHandler,directory=S+"/site"))
@@ -15,7 +16,7 @@ def tool(t,**a):
     r=rpc("tools/call",{"name":t,"arguments":a})["result"]; print(f"{t:14} {'ERR ' if r.get('isError') else ''}{r['content'][0].get('text','')[:150]}".replace("\n"," | ")); return r['content'][0].get('text','')
 rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}})
 print(tool("browsers_list")[:120].replace("\n"," "))
-tid=json.loads(tool("tab_new",url="http://127.0.0.1:18999/full.html"))["tabId"]
+tid=J(tool("tab_new",url="http://127.0.0.1:18999/full.html"))["tabId"]
 tool("click",tabId=tid,label="Danger"); time.sleep(1)
 tool("page_info",tabId=tid)
 tool("snapshot",tabId=tid)

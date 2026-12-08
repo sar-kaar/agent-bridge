@@ -258,7 +258,23 @@ const HANDLERS = {
     return `typed into ${r.label || r.tag}${a.submit ? ' and pressed Enter' : ''}`;
   },
   async press_key({ tabId, key, repeat }) { const t = await resolveTab(tabId); const r = await inPage(t, 'key', { key, repeat }); await settle(t.id, 300); return `pressed ${key}; focus: ${r.focused}`; },
-  async select_option(a) { const t = await resolveTab(a.tabId); const r = await inPage(t, 'select', { ...tgt(a), value: a.value, values: a.values }, a.frameId); return `selected ${r.selected.map(s => `"${s}"`).join(', ')}`; },
+  async select_option(a) {
+    const t = await resolveTab(a.tabId);
+    const r = await inPage(t, 'select', { ...tgt(a), value: a.value, values: a.values }, a.frameId);
+    if (!r.custom) return `selected ${r.selected.map(s => `"${s}"`).join(', ')}`;
+    // custom dropdown: open it, then click the best-matching option
+    const want = a.value ?? (a.values || [])[0];
+    await HANDLERS.click({ ...a, value: undefined, values: undefined });
+    let o = { open: false };
+    for (let i = 0; i < 16 && !o.ref; i++) { await sleep(250); o = await inPage(t, 'findOption', { value: want }, a.frameId); if (o.open && !o.ref && i >= 4) break; }
+    if (!o.ref && !o.open) { // some widgets filter as you type
+      await HANDLERS.type({ tabId: t.id, frameId: a.frameId, text: String(want), clear: false }).catch(() => {});
+      for (let i = 0; i < 8 && !o.ref; i++) { await sleep(300); o = await inPage(t, 'findOption', { value: want }, a.frameId); }
+    }
+    if (!o.ref) throw new Error(o.open ? `dropdown opened but no option like "${want}". Options: ${o.options.join(' | ')}` : 'clicked the dropdown but no option list appeared; take a snapshot and click the option directly');
+    await HANDLERS.click({ tabId: t.id, frameId: a.frameId, ref: o.ref });
+    return `selected "${o.text}" (custom dropdown)`;
+  },
   async set_checked(a) {
     const t = await resolveTab(a.tabId); const want = a.checked !== false;
     const s = await inPage(t, 'state', tgt(a), a.frameId); if (!!s.checked === want) return `already ${want ? 'checked' : 'unchecked'}`;
@@ -285,10 +301,10 @@ const HANDLERS = {
     const r = await inPage(t, 'scrollBy', { dx: a.dx, dy: a.dy, to: a.to }, a.frameId); return `scrollY=${r.scrollY} of ${r.max}`;
   },
   async highlight(a) { const t = await resolveTab(a.tabId); await inPage(t, 'highlight', { ...tgt(a), ms: a.ms }, a.frameId); return 'highlighted'; },
-  async wait_for({ tabId, frameId, text, textGone, selector, selectorGone, urlContains, timeoutMs = 15000 }) {
+  async wait_for({ tabId, frameId, text, textGone, selector, selectorGone, urlContains, timeoutMs = 30000 }) {
     const t = await resolveTab(tabId); const end = Date.now() + timeoutMs;
     while (Date.now() < end) { try { if (await inPage(t, 'check', { text, textGone, selector, selectorGone, urlContains }, frameId)) return 'condition met'; } catch { /* navigating */ } await sleep(250); }
-    throw new Error(`timed out after ${timeoutMs}ms`);
+    throw new Error(`timed out after ${timeoutMs}ms waiting for ${JSON.stringify({ text, textGone, selector, selectorGone, urlContains })}; the page may use different wording: take a snapshot instead of waiting again`);
   },
   async wait({ ms = 1000 }) { await sleep(Math.min(ms, 120000)); return `waited ${ms}ms`; },
   async screenshot(a) {

@@ -1,0 +1,26 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Apply test</title></head><body>
+<h1>My Information</h1>
+<div id="step1">
+  <label>Given Name <input id="fn" placeholder="Given Name(s)" required></label>
+  <label>Language proficiency <select id="lang"><option value="">Select one</option><option value="c">Conversational</option><option value="f">Fluent</option><option value="n">Native</option></select></label>
+  <label>Education <select id="edu"><option>Select your education level</option><option>High school or equivalent</option><option>Bachelor's Degree</option><option>Master's Degree</option></select></label>
+  <fieldset><legend>Have you previously worked here?</legend>
+    <label><input type="radio" name="candidateIsPreviousWorker" value="true"> Yes</label>
+    <label><input type="radio" name="candidateIsPreviousWorker" value="false"> No</label></fieldset>
+  <div><span id="cl">How did you hear about us?</span>
+    <button id="src" type="button" aria-haspopup="listbox" aria-labelledby="cl" aria-required="true">Select One</button>
+    <ul id="srcList" role="listbox" hidden></ul></div>
+  <button id="next" type="button">Save and Continue</button>
+</div>
+<script>
+const src = document.getElementById('src'), list = document.getElementById('srcList');
+src.onclick = () => { setTimeout(() => {   // opens late, like Workday
+  list.innerHTML = ['Job Board', 'LinkedIn', 'Indeed', 'Company Website', 'Referral'].map((t, i) => `<li role="option" data-automation-id="promptOption" id="o${i}">${t}</li>`).join('');
+  list.hidden = false;
+  list.querySelectorAll('li').forEach(li => li.onclick = () => { src.textContent = li.textContent; list.hidden = true; });
+}, 400); };
+document.getElementById('next').onclick = () => {
+  const st = document.getElementById('step1'); st.remove();       // all old refs become stale
+  setTimeout(() => { document.body.insertAdjacentHTML('beforeend', '<h2>Application  Questions</h2><label>Years <input id="yrs"></label><button>Review</button>'); }, 1500);
+};
+</script></body></html>

@@ -1,3 +1,4 @@
+J = lambda txt: __import__("json").loads(txt.split("\n\n--- page")[0])
 import json, subprocess, sys, time, os, tempfile, http.server, threading, functools, shutil, queue
 from playwright.sync_api import sync_playwright
 S=os.path.dirname(os.path.abspath(__file__)); ROOT=os.path.dirname(S); EXT=os.path.expanduser("~/.local/share/agent-bridge/extension")  # run `agent-bridge unpacked` first
@@ -41,7 +42,7 @@ with sync_playwright() as p:
         panel.click(f"#pending button:has-text('{text}')"); time.sleep(0.3)
     rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}).get()
     print("tools:", len(rpc("tools/list").get()["result"]["tools"]))
-    tid=json.loads(tool("tab_new",url="http://127.0.0.1:18999/sec.html"))["tabId"]; T=dict(tabId=tid)
+    tid=J(tool("tab_new",url="http://127.0.0.1:18999/sec.html"))["tabId"]; T=dict(tabId=tid)
     page=None
     for _ in range(50):
         ps=[]

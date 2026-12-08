@@ -61,12 +61,36 @@
       else if (el.value) line += el.type === 'password' ? ' value=•••' : ` value="${clean(el.value, 60)}"`;
       if (el.required) line += ' [required]';
     }
-    if (el.tagName === 'SELECT') line += ` selected="${[...el.selectedOptions].map(o => clean(o.text, 40)).join(', ')}" options=${el.options.length}`;
+    if (el.tagName === 'SELECT') {
+      const o = [...el.options].map(x => clean(x.text, 40)).filter(Boolean);
+      line += ` selected="${[...el.selectedOptions].map(x => clean(x.text, 40)).join(', ')}" options: ${o.slice(0, 15).join(' | ')}${o.length > 15 ? ` | …(+${o.length - 15}, select_option matches any)` : ''}`;
+    }
+    if (el.type === 'radio' && el.name) line += ` group=${clean(el.name, 40)}`;
+    const pop = el.getAttribute('aria-haspopup');
+    if (el.tagName !== 'SELECT' && (pop === 'listbox' || pop === 'true' || el.getAttribute('role') === 'combobox')) line += ' [dropdown: use select_option]';
+    if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.getAttribute('aria-required') === 'true') line += ' [required]';
     if (el.getAttribute('aria-expanded')) line += ` [expanded=${el.getAttribute('aria-expanded')}]`;
     if (el.getAttribute('aria-checked')) line += ` [checked=${el.getAttribute('aria-checked')}]`;
     if (el.getAttribute('aria-selected') === 'true') line += ' [selected]';
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') line += ' [disabled]';
     return line;
+  }
+  // Fuzzy option matching: exact value/text, then case/punctuation-insensitive, prefix, contains either way, word overlap.
+  function bestOption(cands, want) {
+    const n = (x) => String(x ?? '').toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9+#]+/g, ' ').trim();
+    const w = n(want); if (!w && want !== '') return null;
+    const tests = [
+      c => c.value === String(want) || c.text === String(want),
+      c => n(c.text) === w || n(c.value) === w,
+      c => n(c.text).startsWith(w),
+      c => w.length > 1 && n(c.text).includes(w),
+      c => n(c.text).length > 1 && w.includes(n(c.text)),
+    ];
+    for (const t of tests) { const hit = cands.find(c => n(c.text) && t(c)); if (hit) return hit; }
+    const ws = new Set(w.split(' ').filter(x => x.length > 2));
+    let best = null, score = 0;
+    for (const c of cands) { const k = n(c.text).split(' ').filter(x => ws.has(x)).length; if (k > score) { score = k; best = c; } }
+    return score ? best : null;
   }
   function addRef(el) {
     const R = refs(); const existing = R.indexOf(el);
@@ -217,11 +241,11 @@
     },
     select(a) {
       const el = resolve(a);
-      if (el.tagName !== 'SELECT') throw new Error('element is not a <select>; click it and pick the option instead');
+      if (el.tagName !== 'SELECT') return { custom: true };
       const want = Array.isArray(a.values) ? a.values : [a.value];
       const opts = [...el.options];
-      const picked = want.map(v => opts.find(o => o.value === v || clean(o.text) === v) || opts.find(o => clean(o.text).toLowerCase().includes(String(v).toLowerCase())));
-      if (picked.some(o => !o)) throw new Error('option not found. Options: ' + opts.map(o => clean(o.text)).join(' | '));
+      const picked = want.map(v => bestOption(opts.map(o => ({ o, text: clean(o.text), value: o.value })), v)?.o);
+      if (picked.some(o => !o)) throw new Error(`no option like "${want.join('", "')}". Options: ` + opts.map(o => clean(o.text)).join(' | '));
       if (el.multiple) opts.forEach(o => { o.selected = picked.includes(o); }); else el.value = picked[0].value;
       el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
       return { selected: picked.map(o => clean(o.text)) };
@@ -251,9 +275,22 @@
       const list = (a.ref !== undefined || a.selector || a.text) ? [resolve(a)] : deepAll(document, 'table').filter(visible);
       return list.slice(0, a.limit || 10).map((t, i) => ({ index: i, rows: [...t.rows].slice(0, a.maxRows || 200).map(r => [...r.cells].map(c => clean(c.innerText, 200))) }));
     },
+    findOption({ value }) {
+      // options of an open custom dropdown / listbox / menu (Workday, React-Select, MUI, Greenhouse…)
+      const sel = '[role=option], [role=menuitemradio], [role=menuitem], [role=treeitem], [data-automation-id=promptOption], [data-automation-id*=menuItem], .select__option, [class*="option" i][id*="option" i], li[data-value], ul[role=listbox] > li';
+      const els = deepAll(document, sel).filter(visible);
+      if (!els.length) return { open: false };
+      const hit = bestOption(els.map(e => ({ o: e, text: clean(e.innerText || e.getAttribute('aria-label') || '', 120), value: e.getAttribute('data-value') || '' })), value);
+      if (!hit) return { open: true, options: els.slice(0, 40).map(e => clean(e.innerText || e.getAttribute('aria-label') || '', 60)).filter(Boolean) };
+      return { open: true, ref: addRef(hit.o), text: hit.text };
+    },
     check({ text, textGone, selector, selectorGone, urlContains }) {
-      const body = document.body?.innerText || '';
-      return (!text || body.includes(text)) && (!textGone || !body.includes(textGone))
+      const norm = (x) => String(x || '').toLowerCase().replace(/\s+/g, ' ');
+      let body = document.body?.innerText || '';
+      if (text || textGone) for (const h of deepAll(document, '*')) if (h.shadowRoot) body += ' ' + (h.shadowRoot.textContent || '');
+      body = norm(body);
+      const has = (t) => body.includes(norm(t).trim());
+      return (!text || has(text)) && (!textGone || !has(textGone))
         && (!selector || deepAll(document, selector).some(visible)) && (!selectorGone || !deepAll(document, selectorGone).some(visible))
         && (!urlContains || location.href.includes(urlContains));
     },

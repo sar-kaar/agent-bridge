@@ -186,6 +186,19 @@ Prompts appear in the page (only real user clicks count), in the side panel, and
 
 **Toolsets:** set `AGENT_BRIDGE_TOOLSETS=core,network,...` in an agent's MCP env to expose fewer tools. Groups: core, read, interact, network, state, capture, emulation, automation, security, system. Cursor uses `core`.
 
+### Built for agents (v0.5.4)
+- Every action (click, type, select_option, fill_form, navigate, tab_new…) returns the updated page with fresh refs, so
+  agents do not need a snapshot after each step. A stale ref returns the current page instead of a bare error.
+- Snapshots list `<select>` options, radio groups, and mark custom dropdowns; `select_option` also drives custom
+  dropdowns (Workday, React, MUI) and matches option text loosely ("Bachelors" → "Bachelor's Degree").
+- `wait_for` accepts `timeout` or `timeoutMs` (default 30s) and matches text ignoring case and spacing.
+- `handoff` / `ask_user` / `request_approval` / `pick_element` answer within ~45s; if the user is still busy the agent
+  calls `wait_user` (no more client time-outs).
+- `download` with `savePath` saves straight to a chosen file or folder (no Save As dialog; refuses sensitive folders).
+- `file_dialog` lists or cancels a native Save/Open dialog (KDE Plasma).
+- `tabs_cleanup` closes only the tabs the agent opened.
+- `AGENT_BRIDGE_BROWSER` pins a browser strictly: if it is not connected, calls fail instead of using another one.
+
 ### Which browsers agents use
 Agents use **only browsers that have the Agent Bridge extension** (your Brave/Chrome profiles, Tor Browser, Firefox).
 `browsers_list` shows them; `browser_select` accepts an id or a name (`"tor"`, `"brave"`). If the selected browser
