@@ -13,7 +13,7 @@ def session(start_page, port=18999):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     results = []
     with sync_playwright() as p:
-        prof = tempfile.mkdtemp(dir=S); os.makedirs(prof + "/NativeMessagingHosts")
+        prof = tempfile.mkdtemp(prefix="agent-bridge-test-"); os.makedirs(prof + "/NativeMessagingHosts")
         shutil.copy(os.path.expanduser("~/.config/agent-bridge/com.agentbridge.pair.json"), prof + "/NativeMessagingHosts/")
         ctx = p.chromium.launch_persistent_context(prof, headless=True, channel="chromium", args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
         ctx.on("page", lambda pg: pg.on("dialog", lambda d: None))   # leave dialogs to Agent Bridge (Playwright would auto-dismiss)
