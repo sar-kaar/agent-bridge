@@ -241,6 +241,14 @@ const TOOLS = [
   ['clipboard_write', 'Copy text to the system clipboard.', S({ text: Str('') }, ['text'])],
   ['history_search', 'Search browsing history (only if the user enabled it in the side panel).', S({ text: Str(''), maxResults: N(''), days: N('default 30') })],
   ['bookmarks_search', 'Search bookmarks (only if the user enabled it in the side panel).', S({ query: Str('') }, ['query'])],
+  // real desktop terminal (KDE: konsole + tmux + spectacle). Runs real shell commands in a visible window you can screenshot.
+  ['terminal_open', 'Open a REAL terminal window on the desktop (a konsole running tmux) that you can type into and screenshot — e.g. for step-by-step evidence/PoC screenshots. Returns a terminal id. Optional command runs immediately, cwd sets the directory. Runs real shell commands on the user\'s machine; a window appears on their screen.', S({ command: Str('optional first command to run'), cwd: Str('optional working directory'), title: Str('optional label'), lines: N('lines of output to return') })],
+  ['terminal_run', 'Type a command into a terminal and press Enter, as if typed by hand, then return the visible output. waitMs = how long to wait for output before reading (default 1200). lines = how many lines to return (default 40).', S({ id: Str('terminal id from terminal_open'), command: Str('the command'), waitMs: N('wait before reading output, ms'), lines: N('') }, ['id', 'command'])],
+  ['terminal_type', 'Type text into a terminal without pressing Enter (answer a prompt, send keystrokes). Set enter=true to also press Enter.', S({ id: Str(''), text: Str(''), enter: B('also press Enter'), lines: N('') }, ['id', 'text'])],
+  ['terminal_read', 'Read the current visible text of a terminal (tmux pane). lines = last N lines.', S({ id: Str(''), lines: N('') }, ['id'])],
+  ['terminal_screenshot', 'Screenshot the terminal window (brings it to the front, captures it with spectacle). Returns a PNG; savePath also writes it to disk.', S({ id: Str(''), savePath: Str('optional path to also save the PNG') }, ['id'])],
+  ['terminal_close', 'Close a terminal you opened (its tmux session and konsole window). Omit id to close all you opened.', S({ id: Str('terminal id; omit for all') })],
+  ['terminal_list', 'List the terminals you opened in this session.', S({})],
 ];
 
 
@@ -259,6 +267,7 @@ const GROUPS = {
   automation: ['record_start', 'record_stop', 'skills_list', 'skill_get', 'skill_save', 'skill_run', 'skill_delete', 'watch_add', 'watch_wait', 'watch_list', 'watch_remove'],
   security: ['scope_set', 'scope_get', 'replay_request', 'fuzz_request', 'har_export', 'find_secrets', 'extract_endpoints', 'security_headers', 'sink_monitor', 'sink_findings', 'js_sources', 'proxy_set', 'proxy_clear', 'proxy_status'],
   system: ['add_init_script', 'remove_init_script', 'inject_css', 'cdp_raw', 'clipboard_read', 'clipboard_write', 'history_search', 'bookmarks_search'],
+  desktop: ['terminal_open', 'terminal_run', 'terminal_type', 'terminal_read', 'terminal_screenshot', 'terminal_close', 'terminal_list'],
 };
 const WANT = (process.env.AGENT_BRIDGE_TOOLSETS || 'all').split(',').map(x => x.trim());
 const ENABLED = WANT.includes('all') ? null : new Set(['core', ...WANT].flatMap(g => GROUPS[g] || [g]));
@@ -553,6 +562,110 @@ for (const w of ws) { const cls = String(w.resourceClass || ''); const cap = Str
   return (action === 'cancel' ? 'cancelled: ' : 'open dialogs: ') + found.map(d => `"${d.title}" (${d.app})`).join(', ');
 }
 
+// ---------- real terminal: a konsole running tmux that we drive and screenshot locally ----------
+// Each terminal is a dedicated konsole process (its own window) running a tmux session we created
+// and own. We drive it with `tmux send-keys` (no privileged D-Bus, no input-injection tool needed),
+// read its text with `tmux capture-pane`, and capture the window with spectacle. We only ever touch
+// tmux sessions and konsole processes WE launched (session name agentbridge-<pid>-<n>), never the
+// user's own terminals.
+const TERMS = new Map();   // id -> { session, pid, cwd }
+let termSeq = 0;
+const napMs = (ms) => new Promise(r => setTimeout(r, ms));
+const termCp = () => import('node:child_process');
+function termRequireKDE() {
+  if (!(process.env.XDG_CURRENT_DESKTOP || '').toUpperCase().includes('KDE'))
+    throw new Error('terminal_* currently needs KDE Plasma with konsole + tmux + spectacle installed.');
+}
+function termGet(id) {
+  const t = TERMS.get(String(id));
+  if (!t) throw new Error(`no terminal "${id}". Open one with terminal_open first (open now: ${[...TERMS.keys()].join(', ') || 'none'}).`);
+  return t;
+}
+async function termCapture(session, lines) {
+  const { execFileSync } = await termCp();
+  const txt = execFileSync('tmux', ['capture-pane', '-p', '-t', session], { encoding: 'utf8' }).replace(/\s+$/, '');
+  const arr = txt.split('\n');
+  return (lines && lines > 0 ? arr.slice(-lines) : arr).join('\n');
+}
+async function terminalOpen(a) {
+  termRequireKDE();
+  const { execFileSync, spawn } = await termCp();
+  for (const bin of ['konsole', 'tmux', 'spectacle']) {
+    try { execFileSync('which', [bin], { stdio: 'ignore' }); }
+    catch { throw new Error(`"${bin}" not found on PATH; terminal_* needs konsole, tmux and spectacle.`); }
+  }
+  const id = String(++termSeq);
+  const session = `agentbridge-${process.pid}-${id}`;
+  const cwd = a.cwd ? expand(a.cwd) : HOME;
+  if (!fs.existsSync(cwd)) throw new Error(`cwd does not exist: ${cwd}`);
+  const proc = spawn('konsole', ['--separate', '--nofork', '-e', 'tmux', 'new-session', '-s', session, '-c', cwd], { detached: true, stdio: 'ignore' });
+  proc.unref();
+  let ok = false;
+  for (let i = 0; i < 40 && !ok; i++) { await napMs(150); try { execFileSync('tmux', ['has-session', '-t', session], { stdio: 'ignore' }); ok = true; } catch {} }
+  if (!ok) { try { process.kill(proc.pid); } catch {} throw new Error('konsole/tmux did not start within 6s'); }
+  TERMS.set(id, { session, pid: proc.pid, cwd });
+  let tail = '';
+  if (a.command) { await napMs(600); tail = '\n\n' + await terminalRun({ id, command: a.command, lines: a.lines }); }   // let the shell draw its prompt first
+  return `opened terminal ${id} (konsole + tmux, cwd ${cwd})${tail}`;
+}
+async function terminalRun(a) {
+  const t = termGet(a.id);
+  const { execFileSync } = await termCp();
+  execFileSync('tmux', ['send-keys', '-t', t.session, '-l', String(a.command ?? '')]);
+  execFileSync('tmux', ['send-keys', '-t', t.session, 'Enter']);
+  await napMs(Math.min(Math.max(a.waitMs ?? 1200, 0), 600000));
+  return await termCapture(t.session, a.lines || 40);
+}
+async function terminalType(a) {
+  const t = termGet(a.id);
+  const { execFileSync } = await termCp();
+  if (a.text) execFileSync('tmux', ['send-keys', '-t', t.session, '-l', String(a.text)]);
+  if (a.enter) execFileSync('tmux', ['send-keys', '-t', t.session, 'Enter']);
+  await napMs(300);
+  return await termCapture(t.session, a.lines || 40);
+}
+async function terminalRead(a) { return await termCapture(termGet(a.id).session, a.lines); }
+async function termActivate(pid) {
+  const { execFileSync } = await termCp();
+  const tag = `ABT_${process.pid}_${Date.now()}`;
+  const js = `const ws = workspace.windowList ? workspace.windowList() : workspace.clientList();
+for (const w of ws) { if (w.pid === ${pid}) { try { w.minimized = false; } catch(e){} try { workspace.activeWindow = w; } catch(e){} try { workspace.raiseWindow(w); } catch(e){} print(${JSON.stringify(tag)}); } }`;
+  const f = path.join(os.tmpdir(), `${tag}.js`); fs.writeFileSync(f, js);
+  const q = (...x) => execFileSync('qdbus6', ['org.kde.KWin', '/Scripting', ...x], { encoding: 'utf8' });
+  try { q('org.kde.kwin.Scripting.loadScript', f, tag); q('org.kde.kwin.Scripting.start'); await napMs(450); }
+  finally { try { q('org.kde.kwin.Scripting.unloadScript', tag); } catch {} fs.rmSync(f, { force: true }); }
+}
+async function terminalScreenshot(a) {
+  const t = termGet(a.id);
+  const { execFileSync } = await termCp();
+  await termActivate(t.pid); await napMs(500);
+  const out = path.join(os.tmpdir(), `ab-term-${t.session}-${Date.now()}.png`);
+  try { execFileSync('spectacle', ['-a', '-b', '-n', '-o', out], { stdio: 'ignore' }); } catch (e) { throw new Error('spectacle capture failed: ' + (e.message || e)); }
+  for (let i = 0; i < 20 && !fs.existsSync(out); i++) await napMs(150);
+  if (!fs.existsSync(out)) throw new Error('spectacle did not produce a screenshot');
+  const data = fs.readFileSync(out).toString('base64');
+  fs.rmSync(out, { force: true });
+  let note = `screenshot of terminal ${a.id}`;
+  if (a.savePath) { const p = saveFile(data, 'png', a.savePath); note += `\nsaved to ${p}`; }
+  return { __image: true, data, mimeType: 'image/png', note };
+}
+async function terminalClose(a) {
+  const { execFileSync } = await termCp();
+  const ids = a.id != null ? [String(a.id)] : [...TERMS.keys()];
+  const closed = [];
+  for (const id of ids) {
+    const t = TERMS.get(id); if (!t) continue;
+    try { execFileSync('tmux', ['kill-session', '-t', t.session], { stdio: 'ignore' }); } catch {}
+    try { process.kill(t.pid); } catch {}
+    TERMS.delete(id); closed.push(id);
+  }
+  return `closed terminal(s): ${closed.join(', ') || 'none'}`;
+}
+function terminalList() {
+  if (!TERMS.size) return 'no terminals open (use terminal_open)';
+  return [...TERMS.entries()].map(([id, t]) => `${id}: session ${t.session}, pid ${t.pid}, cwd ${t.cwd}`).join('\n');
+}
+
 // ---------- agent ergonomics: page-after-action, stale refs, chunked user waits, tab hygiene ----------
 const AFTER_SNAPSHOT = new Set(['click', 'type', 'select_option', 'fill_form', 'press_key', 'set_checked', 'navigate', 'tab_new', 'history', 'file_upload', 'handoff', 'click_xy', 'pick_option']);
 const USER_WAIT = new Set(['handoff', 'ask_user', 'request_approval', 'pick_element']);
@@ -578,6 +691,13 @@ async function runToolPlus(name, args) {
   args = { ...(args || {}) };
   if (name === 'wait_user') { const out = await raceUser(String(args.id)); const p = /^user finished/.test(out) ? await pageAfter(PENDING_TAB.get(args.id)) : ''; return out + p; }
   if (name === 'file_dialog') return fileDialog(args);
+  if (name === 'terminal_open') return terminalOpen(args);
+  if (name === 'terminal_run') return terminalRun(args);
+  if (name === 'terminal_type') return terminalType(args);
+  if (name === 'terminal_read') return terminalRead(args);
+  if (name === 'terminal_screenshot') return terminalScreenshot(args);
+  if (name === 'terminal_close') return terminalClose(args);
+  if (name === 'terminal_list') return terminalList();
   if (name === 'download' && args.savePath) { await autoSelect(); return downloadTo(args); }
   if (name === 'tabs_cleanup') {
     const keep = new Set((args.keep || []).map(Number)); const closed = [];
