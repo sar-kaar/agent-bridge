@@ -39,3 +39,12 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
 - `terminal_type` (enter=false) answers interactive prompts; `terminal_read` re-reads the visible text.
 - Read output as TEXT (`terminal_run` / `terminal_read`) — that is how you work. `terminal_screenshot` is ONLY for
   the user's evidence/PoC/report; never take one just to see output.
+
+## Delegating to other agents (orchestration)
+- You can hand long, repetitive or parallel work to another local agent (opencode, kilo, kilocode, cline, freebuff)
+  with `agent_run(agent, task, cwd)` — each runs autonomously on ITS OWN model and credentials, so it saves your
+  budget, not spends it. `agents_list` shows which are installed; `agent_result` collects output; `agent_stop` ends one.
+- Give a clear, self-contained task and the project `cwd`. Then REVIEW what comes back — these agents act on their own
+  (cline auto-approves), so verify their result and watch for mistakes/false positives before you rely on it or act.
+- You decide and are accountable for the outcome; a delegated agent is a worker, not the authority. A worker cannot
+  delegate further (orchestration is one level deep).

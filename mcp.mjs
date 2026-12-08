@@ -249,6 +249,12 @@ const TOOLS = [
   ['terminal_screenshot', 'Capture the terminal window as a PNG — ONLY for the user\'s evidence/PoC/report. Do NOT screenshot just to read output: terminal_run and terminal_read already give you the text. Brings the window to the front and captures it with spectacle; savePath also writes it to disk.', S({ id: Str(''), savePath: Str('optional path to also save the PNG') }, ['id'])],
   ['terminal_close', 'Close a terminal you opened (its tmux session and konsole window). Omit id to close all you opened.', S({ id: Str('terminal id; omit for all') })],
   ['terminal_list', 'List the terminals you opened in this session.', S({})],
+  // orchestrator: delegate heavy/repetitive work to other local CLI agents, each on its own model + credentials
+  ['agents_list', 'List the other AI coding agents you can delegate work to (opencode, kilo, kilocode, cline, freebuff) and whether each is installed. Each runs on ITS OWN model and credentials — use them to offload long, repetitive or parallel work, then review their output yourself.', S({})],
+  ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. Give a clear, self-contained task and a cwd (the project directory). These agents act on their own (cline auto-approves actions), so delegate deliberately and review their output for mistakes/false positives before acting on it. It costs that agent\'s tokens, not yours.', S({ agent: Str('opencode | kilo | kilocode | cline | freebuff', ['opencode', 'kilo', 'kilocode', 'cline', 'freebuff']), task: Str('the full, self-contained instruction'), cwd: Str('working directory (the project); defaults to home'), wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)') }, ['agent', 'task'])],
+  ['agent_result', 'Get the status and output of a delegated agent job (from agent_run). Waits up to ~40s for it to finish; call again while it says still running.', S({ id: Str('job id'), wait: N('seconds to wait, 0-50 (default 40)') }, ['id'])],
+  ['agent_stop', 'Stop a delegated agent job (omit id to stop all).', S({ id: Str('job id; omit for all') })],
+  ['agent_jobs', 'List the delegated agent jobs in this session and their status.', S({})],
 ];
 
 
@@ -268,13 +274,16 @@ const GROUPS = {
   security: ['scope_set', 'scope_get', 'replay_request', 'fuzz_request', 'har_export', 'find_secrets', 'extract_endpoints', 'security_headers', 'sink_monitor', 'sink_findings', 'js_sources', 'proxy_set', 'proxy_clear', 'proxy_status'],
   system: ['add_init_script', 'remove_init_script', 'inject_css', 'cdp_raw', 'clipboard_read', 'clipboard_write', 'history_search', 'bookmarks_search'],
   desktop: ['terminal_open', 'terminal_run', 'terminal_type', 'terminal_read', 'terminal_screenshot', 'terminal_close', 'terminal_list'],
+  orchestrator: ['agents_list', 'agent_run', 'agent_result', 'agent_stop', 'agent_jobs'],
 };
 const WANT = (process.env.AGENT_BRIDGE_TOOLSETS || 'all').split(',').map(x => x.trim());
 const ENABLED = WANT.includes('all') ? null : new Set(['core', ...WANT].flatMap(g => GROUPS[g] || [g]));
+// A delegated worker (spawned by agent_run) must not orchestrate further: hide the orchestrator tools from it.
+const NO_ORCH = process.env.AGENT_BRIDGE_NO_ORCHESTRATOR === '1';
 // browser_launch / browser_shutdown start separate Chromium instances; hidden unless AGENT_BRIDGE_ALLOW_LAUNCH=1,
 // so agents always use the user's own browsers that have the extension (Brave, Chrome, Tor Browser, Firefox…).
 const ALLOW_LAUNCH = process.env.AGENT_BRIDGE_ALLOW_LAUNCH === '1';
-const ACTIVE_TOOLS = TOOLS.filter(t => (!ENABLED || ENABLED.has(t[0])) && (ALLOW_LAUNCH || !['browser_launch', 'browser_shutdown'].includes(t[0])));
+const ACTIVE_TOOLS = TOOLS.filter(t => (!ENABLED || ENABLED.has(t[0])) && (ALLOW_LAUNCH || !['browser_launch', 'browser_shutdown'].includes(t[0])) && !(NO_ORCH && GROUPS.orchestrator.includes(t[0])));
 
 // ---------- dedicated agent browsers (Tor / agent-browser) ----------
 const KINDS = { tor: { port: 9224, label: 'Tor', flag: '--tor' }, agent: { port: 9222, label: 'Agent browser', flag: '' } };
@@ -666,6 +675,89 @@ function terminalList() {
   return [...TERMS.entries()].map(([id, t]) => `${id}: session ${t.session}, pid ${t.pid}, cwd ${t.cwd}`).join('\n');
 }
 
+// ---------- orchestrator: delegate work to other local CLI agents, each on its OWN model/credentials ----------
+// We only shell out to agents the user already installed and configured; they read their own API keys from
+// their own configs. No key, token or credential is ever read, stored or passed by agent-bridge. Workers are
+// spawned with AGENT_BRIDGE_NO_ORCHESTRATOR=1, and the orchestrator tools are hidden under that flag, so a
+// worker cannot spawn more workers (one level deep, no runaway fan-out). NO_ORCH is defined near ENABLED above.
+const AGENTS = {
+  opencode: { bin: 'opencode', args: (task) => ['run', task] },
+  kilo:     { bin: 'kilo',     args: (task) => ['run', task] },
+  kilocode: { bin: 'kilocode', args: (task) => ['run', task] },
+  cline:    { bin: 'cline',    args: (task) => [task, '--json'] },      // cline runs in yolo/act mode by default
+  freebuff: { bin: 'freebuff', args: (task) => [task, '--trust-agents'] },
+};
+const JOBS = new Map();
+let jobSeq = 0;
+const JOBS_DIR = path.join(HOME, '.cache', 'agent-bridge', 'agent-jobs');
+function jobLog(job, maxChars = 8000) {
+  try { const s = fs.readFileSync(job.logPath, 'utf8'); return s.length > maxChars ? '…(earlier output trimmed)\n' + s.slice(-maxChars) : s; }
+  catch { return ''; }
+}
+async function jobWait(job, ms) {
+  const end = Date.now() + ms;
+  while (job.status === 'running' && Date.now() < end) await napMs(500);
+  const head = `job ${job.id} [${job.agent}] ${job.status}${job.code != null ? ` (exit ${job.code})` : ''}${job.error ? ` — ${job.error}` : ''}`;
+  const out = jobLog(job);
+  if (job.status === 'running') return `${head} — still running after ${Math.round(ms / 1000)}s. Call agent_result id=${job.id} to keep waiting.\n--- output so far ---\n${out}`;
+  return `${head}\n--- output ---\n${out || '(no output captured)'}`;
+}
+async function agentsList() {
+  const { execFileSync } = await import('node:child_process');
+  const rows = [];
+  for (const [name, spec] of Object.entries(AGENTS)) {
+    let where = ''; try { where = execFileSync('which', [spec.bin], { encoding: 'utf8' }).trim(); } catch {}
+    rows.push(`  ${name}: ${where || 'NOT INSTALLED'}`);
+  }
+  return 'Agents you can delegate to (each runs on its own model and credentials):\n' + rows.join('\n') +
+    '\nUse agent_run(agent, task, cwd). They run autonomously — delegate repetitive/long work, then review their output.';
+}
+async function agentRun(a) {
+  if (NO_ORCH) throw new Error('nested orchestration is disabled inside a delegated agent.');
+  const spec = AGENTS[a.agent];
+  if (!spec) throw new Error(`unknown agent "${a.agent}". Options: ${Object.keys(AGENTS).join(', ')}`);
+  if (!a.task || !String(a.task).trim()) throw new Error('task is required');
+  const { spawn, execFileSync } = await import('node:child_process');
+  try { execFileSync('which', [spec.bin], { stdio: 'ignore' }); } catch { throw new Error(`"${spec.bin}" is not installed.`); }
+  fs.mkdirSync(JOBS_DIR, { recursive: true });
+  const id = String(++jobSeq);
+  const dir = path.join(JOBS_DIR, `${process.pid}-${id}`); fs.mkdirSync(dir, { recursive: true });
+  const logPath = path.join(dir, 'out.log');
+  const fd = fs.openSync(logPath, 'w');
+  const cwd = a.cwd ? expand(a.cwd) : HOME;
+  if (!fs.existsSync(cwd)) { fs.closeSync(fd); throw new Error(`cwd does not exist: ${cwd}`); }
+  const env = { ...process.env, AGENT_BRIDGE_NO_ORCHESTRATOR: '1' };
+  const child = spawn(spec.bin, spec.args(String(a.task)), { cwd, env, stdio: ['ignore', fd, fd], detached: true });
+  const job = { id, agent: a.agent, task: String(a.task), pid: child.pid, logPath, cwd, status: 'running', started: Date.now(), code: null };
+  JOBS.set(id, job);
+  child.on('exit', (code, signal) => { if (job.status === 'running') { job.status = code === 0 ? 'done' : 'failed'; } job.code = code; job.signal = signal; job.ended = Date.now(); try { fs.closeSync(fd); } catch {} if (job.timer) clearTimeout(job.timer); });
+  child.on('error', (e) => { job.status = 'failed'; job.error = String(e.message || e); });
+  const timeoutS = Math.min(Math.max(a.timeout || 1800, 30), 7200);
+  job.timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} try { child.kill('SIGKILL'); } catch {} if (job.status === 'running') { job.status = 'timeout'; job.ended = Date.now(); } }, timeoutS * 1000);
+  const waitS = a.wait === undefined ? 40 : Math.min(Math.max(a.wait, 0), 50);
+  return `started ${a.agent} job ${id} (cwd ${cwd}, timeout ${timeoutS}s).\n` + await jobWait(job, waitS * 1000);
+}
+async function agentResult(a) {
+  const job = JOBS.get(String(a.id));
+  if (!job) throw new Error(`no job "${a.id}" (jobs: ${[...JOBS.keys()].join(', ') || 'none'}).`);
+  const waitS = a.wait === undefined ? 40 : Math.min(Math.max(a.wait, 0), 50);
+  return jobWait(job, waitS * 1000);
+}
+function agentStop(a) {
+  const ids = a.id != null ? [String(a.id)] : [...JOBS.keys()];
+  const stopped = [];
+  for (const id of ids) {
+    const j = JOBS.get(id); if (!j || j.status !== 'running') continue;
+    try { process.kill(-j.pid, 'SIGKILL'); } catch {} try { process.kill(j.pid, 'SIGKILL'); } catch {}
+    if (j.timer) clearTimeout(j.timer); j.status = 'stopped'; j.ended = Date.now(); stopped.push(id);
+  }
+  return `stopped job(s): ${stopped.join(', ') || 'none running'}`;
+}
+function agentJobs() {
+  if (!JOBS.size) return 'no agent jobs yet (use agent_run).';
+  return [...JOBS.values()].map(j => `${j.id}: ${j.agent} — ${j.status}${j.code != null ? ` (exit ${j.code})` : ''} — "${j.task.slice(0, 70)}"`).join('\n');
+}
+
 // ---------- agent ergonomics: page-after-action, stale refs, chunked user waits, tab hygiene ----------
 const AFTER_SNAPSHOT = new Set(['click', 'type', 'select_option', 'fill_form', 'press_key', 'set_checked', 'navigate', 'tab_new', 'history', 'file_upload', 'handoff', 'click_xy', 'pick_option']);
 const USER_WAIT = new Set(['handoff', 'ask_user', 'request_approval', 'pick_element']);
@@ -698,6 +790,11 @@ async function runToolPlus(name, args) {
   if (name === 'terminal_screenshot') return terminalScreenshot(args);
   if (name === 'terminal_close') return terminalClose(args);
   if (name === 'terminal_list') return terminalList();
+  if (name === 'agents_list') return agentsList();
+  if (name === 'agent_run') return agentRun(args);
+  if (name === 'agent_result') return agentResult(args);
+  if (name === 'agent_stop') return agentStop(args);
+  if (name === 'agent_jobs') return agentJobs();
   if (name === 'download' && args.savePath) { await autoSelect(); return downloadTo(args); }
   if (name === 'tabs_cleanup') {
     const keep = new Set((args.keep || []).map(Number)); const closed = [];
