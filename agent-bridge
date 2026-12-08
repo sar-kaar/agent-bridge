@@ -26,5 +26,12 @@ PY
   build-xpi) mkdir -p "$D/dist"; rm -f "$D/dist/agent-bridge-firefox.xpi"; (cd "$D/extension-firefox" && zip -qr -X "$D/dist/agent-bridge-firefox.xpi" .) && echo "built $D/dist/agent-bridge-firefox.xpi";;
   update)   node "$D/mcp.mjs" update;;
   pair)     for dir in ~/.config/BraveSoftware/Brave-Browser ~/.config/chromium ~/.config/google-chrome ~/.config/microsoft-edge ~/.config/vivaldi ~/.config/opera ~/.config/agent-browser-profile; do [ -d "$dir" ] && mkdir -p "$dir/NativeMessagingHosts" && cp "$CFG/com.agentbridge.pair.json" "$dir/NativeMessagingHosts/" && echo "auto-pair enabled for $dir"; done;;
-  *) echo "usage: agent-bridge [status|pair|build|build-xpi|sign-xpi|update|unpacked|token|logs|restart|ext-path]"; exit 2;;
+  restart-all) systemctl --user restart agent-bridge.service
+               pkill -f "$D/mcp.mjs" 2>/dev/null || true
+               echo "Restarted. Each AI client must now reconnect its MCP server:"
+               echo "  - Claude Code: add/reconnect the server via /mcp (or Settings > Developer > MCP)"
+               echo "  - Claude Desktop: quit and restart the app"
+               echo "  - VS Code extensions: reload the window (Developer: Reload Window)"
+               echo "WARNING: this also drops any in-flight agent_run jobs.";;
+  *) echo "usage: agent-bridge [status|pair|build|build-xpi|sign-xpi|update|unpacked|token|logs|restart|restart-all|ext-path]"; exit 2;;
 esac
