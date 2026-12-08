@@ -37,3 +37,5 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
 - These run real shell commands on the user's machine and a window appears on their screen; confirm first for anything
   destructive, exactly as you would for a shell command. Only terminals you opened are touched — never the user's own.
 - `terminal_type` (enter=false) answers interactive prompts; `terminal_read` re-reads the visible text.
+- Read output as TEXT (`terminal_run` / `terminal_read`) — that is how you work. `terminal_screenshot` is ONLY for
+  the user's evidence/PoC/report; never take one just to see output.
