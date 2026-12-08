@@ -251,7 +251,7 @@ const TOOLS = [
   ['terminal_list', 'List the terminals you opened in this session.', S({})],
   // orchestrator: delegate heavy/repetitive work to other local CLI agents, each on its own model + credentials
   ['agents_list', 'List the other AI coding agents you can delegate work to (opencode, kilo, kilocode, cline, freebuff) and whether each is installed. Each runs on ITS OWN model and credentials — use them to offload long, repetitive or parallel work, then review their output yourself.', S({})],
-  ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. Give a clear, self-contained task and a cwd (the project directory). These agents act on their own (cline auto-approves actions), so delegate deliberately and review their output for mistakes/false positives before acting on it. It costs that agent\'s tokens, not yours.', S({ agent: Str('opencode | kilo | kilocode | cline | freebuff', ['opencode', 'kilo', 'kilocode', 'cline', 'freebuff']), task: Str('the full, self-contained instruction'), cwd: Str('working directory (the project); defaults to home'), wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)') }, ['agent', 'task'])],
+  ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. Give a clear, self-contained task and a cwd (the project directory). These agents act on their own (cline auto-approves actions), so delegate deliberately and review their output for mistakes/false positives before acting on it. It costs that agent\'s tokens, not yours.', S({ agent: Str('opencode | kilo | kilocode | cline', ['opencode', 'kilo', 'kilocode', 'cline']), task: Str('the full, self-contained instruction'), cwd: Str('working directory (the project); defaults to home'), wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)') }, ['agent', 'task'])],
   ['agent_result', 'Get the status and output of a delegated agent job (from agent_run). Waits up to ~40s for it to finish; call again while it says still running.', S({ id: Str('job id'), wait: N('seconds to wait, 0-50 (default 40)') }, ['id'])],
   ['agent_stop', 'Stop a delegated agent job (omit id to stop all).', S({ id: Str('job id; omit for all') })],
   ['agent_jobs', 'List the delegated agent jobs in this session and their status.', S({})],
@@ -683,10 +683,11 @@ function terminalList() {
 const AGENTS = {
   opencode: { bin: 'opencode', args: (task) => ['run', task] },
   kilo:     { bin: 'kilo',     args: (task) => ['run', task] },
-  kilocode: { bin: 'kilocode', args: (task) => ['run', task] },
+  kilocode: { bin: 'kilocode', args: (task) => ['run', task] },        // same binary as kilo
   cline:    { bin: 'cline',    args: (task) => [task, '--json'] },      // cline runs in yolo/act mode by default
-  freebuff: { bin: 'freebuff', args: (task) => [task, '--trust-agents'] },
 };
+// freebuff has no headless "run a task and exit" mode (its CLI only accepts login/doctor; a bare run is an
+// interactive TUI). It can't be a fire-and-forget worker — drive it manually via terminal_open + terminal_run instead.
 const JOBS = new Map();
 let jobSeq = 0;
 const JOBS_DIR = path.join(HOME, '.cache', 'agent-bridge', 'agent-jobs');
@@ -710,11 +711,13 @@ async function agentsList() {
     rows.push(`  ${name}: ${where || 'NOT INSTALLED'}`);
   }
   return 'Agents you can delegate to (each runs on its own model and credentials):\n' + rows.join('\n') +
-    '\nUse agent_run(agent, task, cwd). They run autonomously — delegate repetitive/long work, then review their output.';
+    '\nUse agent_run(agent, task, cwd). They run autonomously — delegate repetitive/long work, then review their output.' +
+    '\nNote: freebuff has no headless mode — open it with terminal_open(command:"freebuff") and drive it with terminal_run.';
 }
 async function agentRun(a) {
   if (NO_ORCH) throw new Error('nested orchestration is disabled inside a delegated agent.');
   const spec = AGENTS[a.agent];
+  if (a.agent === 'freebuff') throw new Error('freebuff has no headless run mode (interactive TUI only). Drive it with terminal_open(command:"freebuff") then terminal_run.');
   if (!spec) throw new Error(`unknown agent "${a.agent}". Options: ${Object.keys(AGENTS).join(', ')}`);
   if (!a.task || !String(a.task).trim()) throw new Error('task is required');
   const { spawn, execFileSync } = await import('node:child_process');
