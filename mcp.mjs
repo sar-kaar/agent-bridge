@@ -251,7 +251,7 @@ const TOOLS = [
   ['terminal_list', 'List the terminals you opened in this session.', S({})],
   // orchestrator: delegate heavy/repetitive work to other local CLI agents, each on its own model + credentials
   ['agents_list', 'List the other AI coding agents you can delegate work to (opencode, kilo, kilocode, cline) and whether each is installed. Each runs on ITS OWN model and credentials — use them to offload long, repetitive or parallel work, then review their output yourself.', S({})],
-  ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. Give a clear, self-contained task and a cwd (the project directory). These agents act on their own (cline auto-approves actions), so delegate deliberately and review their output for mistakes/false positives before acting on it. It costs that agent\'s tokens, not yours.', S({ agent: Str('opencode | kilo | kilocode | cline', ['opencode', 'kilo', 'kilocode', 'cline']), task: Str('the full, self-contained instruction'), cwd: Str('working directory (the project); defaults to home'), wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)'), maxChars: N('cap the output text returned (default 8000)') }, ['agent', 'task'])],
+  ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. Give a clear, self-contained task and a cwd (the project directory). These agents act on their own (cline auto-approves actions), so delegate deliberately and review their output for mistakes/false positives before acting on it. It costs that agent\'s tokens, not yours.', S({ agent: Str('opencode | kilo | kilocode | cline | freebuff', ['opencode', 'kilo', 'kilocode', 'cline', 'freebuff']), task: Str('the full, self-contained instruction'), cwd: Str('working directory (the project); defaults to home'), wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)'), maxChars: N('cap the output text returned (default 8000)') }, ['agent', 'task'])],
   ['agent_result', 'Get the status and output of a delegated agent job (from agent_run). Waits up to ~40s for it to finish; call again while it says still running.', S({ id: Str('job id'), wait: N('seconds to wait, 0-50 (default 40)'), maxChars: N('cap the output text returned (default 8000)') }, ['id'])],
   ['agent_stop', 'Stop a delegated agent job (omit id to stop all).', S({ id: Str('job id; omit for all') })],
   ['agent_jobs', 'List the delegated agent jobs in this session and their status.', S({})],
@@ -714,8 +714,9 @@ const AGENTS = {
   kilocode: { bin: 'kilocode', args: (task) => ['run', task] },        // same binary as kilo
   cline:    { bin: 'cline',    args: (task) => [task, '--json'] },      // cline runs in yolo/act mode by default
 };
-// freebuff has no headless "run a task and exit" mode (its CLI only accepts login/doctor; a bare run is an
-// interactive TUI). It can't be a fire-and-forget worker — drive it manually via terminal_open + terminal_run instead.
+// freebuff's CLI has no "run a task and exit" mode — it's an interactive TUI (project picker, then a chat prompt).
+// We drive it headlessly inside a tmux session: open the project (Enter), type the task, submit, then read the pane
+// until it stops changing. Best-effort (the TUI can change between versions); output includes some UI chrome.
 const JOBS = new Map();
 let jobSeq = 0;
 const JOBS_DIR = path.join(HOME, '.cache', 'agent-bridge', 'agent-jobs');
@@ -738,15 +739,57 @@ async function agentsList() {
     let where = ''; try { where = execFileSync('which', [spec.bin], { encoding: 'utf8' }).trim(); } catch {}
     rows.push(`  ${name}: ${where || 'NOT INSTALLED'}`);
   }
+  let fb = ''; try { execFileSync('which', ['freebuff'], { stdio: 'ignore' }); fb = '/usr/local/bin/freebuff'; } catch {}
   return 'Agents you can delegate to (each runs on its own model and credentials):\n' + rows.join('\n') +
-    '\nUse agent_run(agent, task, cwd). They run autonomously — delegate repetitive/long work, then review their output.' +
-    '\nNote: freebuff has no headless mode — open it with terminal_open(command:"freebuff") and drive it with terminal_run.';
+    `\n  freebuff: ${fb || 'NOT INSTALLED'} (interactive TUI, driven via tmux — best-effort)` +
+    '\nUse agent_run(agent, task, cwd). They run autonomously — delegate repetitive/long work, then review their output.';
+}
+// Drive freebuff's interactive TUI headlessly through tmux: open the project, type the task, read until it settles.
+async function agentRunFreebuff(a) {
+  if (NO_ORCH) throw new Error('nested orchestration is disabled inside a delegated agent.');
+  if (!a.task || !String(a.task).trim()) throw new Error('task is required');
+  const { execFileSync } = await import('node:child_process');
+  for (const b of ['tmux', 'freebuff']) { try { execFileSync('which', [b], { stdio: 'ignore' }); } catch { throw new Error(`"${b}" is not installed.`); } }
+  fs.mkdirSync(JOBS_DIR, { recursive: true });
+  const id = String(++jobSeq);
+  const dir = path.join(JOBS_DIR, `${process.pid}-${id}`); fs.mkdirSync(dir, { recursive: true });
+  const logPath = path.join(dir, 'out.log');
+  const session = `agentbridge-fb-${process.pid}-${id}`;
+  const cwd = a.cwd ? expand(a.cwd) : HOME;
+  if (!fs.existsSync(cwd)) throw new Error(`cwd does not exist: ${cwd}`);
+  const job = { id, agent: 'freebuff', task: String(a.task), session, logPath, cwd, status: 'running', started: Date.now(), code: null };
+  JOBS.set(id, job);
+  const timeoutMs = Math.min(Math.max(a.timeout || 1800, 30), 7200) * 1000;
+  const tmux = (...args) => execFileSync('tmux', args, { encoding: 'utf8' });
+  (async () => {
+    try {
+      tmux('new-session', '-d', '-s', session, '-x', '220', '-y', '50', '-c', cwd, 'freebuff', '--trust-agents');
+      await napMs(5000);                              // ascii splash + project picker
+      tmux('send-keys', '-t', session, 'Enter');       // open the current directory as the project
+      await napMs(3500);                              // chat prompt appears
+      tmux('send-keys', '-t', session, '-l', String(a.task));
+      await napMs(400);
+      tmux('send-keys', '-t', session, 'Enter');       // submit the task
+      const end = Date.now() + timeoutMs; let prev = ''; let stable = 0;
+      while (Date.now() < end && job.status === 'running') {
+        await napMs(3000);
+        let pane = ''; try { pane = tmux('capture-pane', '-p', '-t', session); } catch { break; }  // session gone
+        try { fs.writeFileSync(logPath, pane); } catch {}
+        if (pane.trim() === prev.trim()) { stable++; if (stable >= 3) break; } else { stable = 0; prev = pane; }   // settled ~9s
+      }
+      if (job.status === 'running') { job.status = 'done'; job.code = 0; job.ended = Date.now(); }
+    } catch (e) { job.status = 'failed'; job.error = String(e.message || e); }
+    finally { try { tmux('kill-session', '-t', session); } catch {} }
+  })();
+  job.timer = setTimeout(() => { try { tmux('kill-session', '-t', session); } catch {} if (job.status === 'running') { job.status = 'timeout'; job.ended = Date.now(); } }, timeoutMs + 5000);
+  const waitS = a.wait === undefined ? 45 : Math.min(Math.max(a.wait, 0), 50);
+  return `started freebuff job ${id} (interactive TUI driven via tmux, cwd ${cwd}).\n` + await jobWait(job, waitS * 1000, a.maxChars);
 }
 async function agentRun(a) {
   if (NO_ORCH) throw new Error('nested orchestration is disabled inside a delegated agent.');
+  if (a.agent === 'freebuff') return agentRunFreebuff(a);
   const spec = AGENTS[a.agent];
-  if (a.agent === 'freebuff') throw new Error('freebuff has no headless run mode (interactive TUI only). Drive it with terminal_open(command:"freebuff") then terminal_run.');
-  if (!spec) throw new Error(`unknown agent "${a.agent}". Options: ${Object.keys(AGENTS).join(', ')}`);
+  if (!spec) throw new Error(`unknown agent "${a.agent}". Options: ${Object.keys(AGENTS).join(', ')}, freebuff`);
   if (!a.task || !String(a.task).trim()) throw new Error('task is required');
   const { spawn, execFileSync } = await import('node:child_process');
   try { execFileSync('which', [spec.bin], { stdio: 'ignore' }); } catch { throw new Error(`"${spec.bin}" is not installed.`); }
