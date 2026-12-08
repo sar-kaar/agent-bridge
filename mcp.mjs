@@ -634,24 +634,52 @@ async function terminalType(a) {
   return await termCapture(t.session, a.lines || 40);
 }
 async function terminalRead(a) { return await termCapture(termGet(a.id).session, a.lines); }
-async function termActivate(pid) {
+// Run a KWin script and return the lines it print()ed (via the user journal). Used to find a window's geometry.
+async function kwinScript(js) {
   const { execFileSync } = await termCp();
-  const tag = `ABT_${process.pid}_${Date.now()}`;
-  const js = `const ws = workspace.windowList ? workspace.windowList() : workspace.clientList();
-for (const w of ws) { if (w.pid === ${pid}) { try { w.minimized = false; } catch(e){} try { workspace.activeWindow = w; } catch(e){} try { workspace.raiseWindow(w); } catch(e){} print(${JSON.stringify(tag)}); } }`;
-  const f = path.join(os.tmpdir(), `${tag}.js`); fs.writeFileSync(f, js);
+  const tag = `ABW_${process.pid}_${Date.now()}`;
+  const f = path.join(os.tmpdir(), `${tag}.js`);
+  fs.writeFileSync(f, js.replace(/__TAG__/g, tag));
   const q = (...x) => execFileSync('qdbus6', ['org.kde.KWin', '/Scripting', ...x], { encoding: 'utf8' });
-  try { q('org.kde.kwin.Scripting.loadScript', f, tag); q('org.kde.kwin.Scripting.start'); await napMs(450); }
+  const since = new Date(Date.now() - 1500).toISOString().replace('T', ' ').slice(0, 19);
+  try { q('org.kde.kwin.Scripting.loadScript', f, tag); q('org.kde.kwin.Scripting.start'); await napMs(500); }
   finally { try { q('org.kde.kwin.Scripting.unloadScript', tag); } catch {} fs.rmSync(f, { force: true }); }
+  let log = ''; try { log = execFileSync('journalctl', ['--user', '--since', since, '-o', 'cat', '--no-pager'], { encoding: 'utf8' }); } catch {}
+  return log.split('\n').filter(l => l.includes(tag)).map(l => l.slice(l.indexOf(tag) + tag.length + 1));
+}
+// Capture a specific window by pid, regardless of focus: KWin pins it on top (Wayland blocks focus-stealing,
+// so active-window capture is unreliable), spectacle grabs the whole desktop, we crop to the window's rect.
+async function captureWindowByPid(pid, outPath) {
+  const { execFileSync } = await termCp();
+  const lines = await kwinScript(`const ws = workspace.windowList ? workspace.windowList() : workspace.clientList();
+const vs = workspace.virtualScreenSize || {width:0,height:0};
+for (const w of ws) { if (w.pid === ${pid}) { if (w.resourceClass && !/konsole/i.test(String(w.resourceClass))) continue;
+  try { w.minimized = false; } catch(e){} try { w.keepAbove = true; } catch(e){}
+  try { w.desktops = [workspace.currentDesktop]; } catch(e){} try { workspace.activeWindow = w; } catch(e){}
+  const g = w.frameGeometry; print("__TAG__ " + JSON.stringify({x:g.x,y:g.y,width:g.width,height:g.height,vw:vs.width,vh:vs.height})); } }`);
+  if (!lines.length) throw new Error('could not locate the terminal window in KWin (is it still open?)');
+  const g = JSON.parse(lines[lines.length - 1]);
+  await napMs(700);   // let the keepAbove restack settle so nothing overlaps the window
+  const full = outPath + '.full.png';
+  try { execFileSync('spectacle', ['-f', '-b', '-n', '-o', full], { stdio: 'ignore' }); } catch (e) { throw new Error('spectacle capture failed: ' + (e.message || e)); }
+  for (let i = 0; i < 25 && !fs.existsSync(full); i++) await napMs(150);
+  if (!fs.existsSync(full)) throw new Error('spectacle did not produce a screenshot');
+  // account for display scaling: image pixels vs KWin logical desktop width
+  let scale = 1;
+  try { const dim = execFileSync('magick', ['identify', '-format', '%w', full], { encoding: 'utf8' }).trim(); if (g.vw > 0 && +dim > 0) scale = Math.round((+dim / g.vw) * 100) / 100 || 1; } catch {}
+  const r = (n) => Math.max(0, Math.round(n * scale));
+  const crop = `${r(g.width)}x${r(g.height)}+${r(g.x)}+${r(g.y)}`;
+  try { execFileSync('magick', [full, '-crop', crop, '+repage', outPath], { stdio: 'ignore' }); }
+  catch { fs.copyFileSync(full, outPath); }   // no ImageMagick: return the full desktop rather than nothing
+  fs.rmSync(full, { force: true });
+  // unpin the window again
+  await kwinScript(`const ws = workspace.windowList ? workspace.windowList() : workspace.clientList();
+for (const w of ws) { if (w.pid === ${pid}) { try { w.keepAbove = false; } catch(e){} print("__TAG__"); } }`).catch(() => {});
 }
 async function terminalScreenshot(a) {
   const t = termGet(a.id);
-  const { execFileSync } = await termCp();
-  await termActivate(t.pid); await napMs(500);
   const out = path.join(os.tmpdir(), `ab-term-${t.session}-${Date.now()}.png`);
-  try { execFileSync('spectacle', ['-a', '-b', '-n', '-o', out], { stdio: 'ignore' }); } catch (e) { throw new Error('spectacle capture failed: ' + (e.message || e)); }
-  for (let i = 0; i < 20 && !fs.existsSync(out); i++) await napMs(150);
-  if (!fs.existsSync(out)) throw new Error('spectacle did not produce a screenshot');
+  await captureWindowByPid(t.pid, out);
   const data = fs.readFileSync(out).toString('base64');
   fs.rmSync(out, { force: true });
   let note = `screenshot of terminal ${a.id}`;
