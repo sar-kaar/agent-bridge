@@ -41,9 +41,11 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
   the user's evidence/PoC/report; never take one just to see output.
 
 ## Delegating to other agents (orchestration)
-- You can hand long, repetitive or parallel work to another local agent (opencode, kilo, kilocode, cline, freebuff)
-  with `agent_run(agent, task, cwd)` — each runs autonomously on ITS OWN model and credentials, so it saves your
-  budget, not spends it. `agents_list` shows which are installed; `agent_result` collects output; `agent_stop` ends one.
+- You can hand long, repetitive or parallel work to another local agent (opencode, kilo, kilocode, cline, clixad,
+  freebuff) with `agent_run(agent, task, cwd)` — each runs autonomously on ITS OWN model and credentials, so it saves
+  your budget, not spends it. `agents_list` shows which are installed; `agent_result` collects output; `agent_stop` ends
+  one. `clixad` runs headless with READ-ONLY tools (free, ad-funded) — great for analysis/recon that must not write;
+  `freebuff` is its older TUI sibling, driven via tmux, and is slow — prefer clixad/cline/opencode for most work.
 - PRIVACY — these workers run on EXTERNAL, often FREE third-party models (the task text leaves this machine). NEVER put
   secrets, passwords, API tokens, SSH/server logins, raw logs, or customer/student/employee/PII data — or the contents
   of private files — into a delegated task. Delegate only generic, reusable work (e.g. "write a log-scanner script that
