@@ -65,7 +65,10 @@
   function describe(el, i) {
     let line = `[${i}] ${role(el)} "${label(el)}"`;
     const href = el.tagName === 'A' && el.getAttribute('href');
-    if (href && !href.startsWith('javascript')) line += ` -> ${clean(href, 80)}`;
+    if (href && !href.startsWith('javascript')) {
+      let h = href; try { const u = new URL(href, location.href); h = u.origin === location.origin ? u.pathname + u.search + u.hash : u.href; } catch {}
+      line += ` -> ${clean(h, 300)}`;
+    }
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       if (['checkbox', 'radio'].includes(el.type)) line += el.checked ? ' [checked]' : ' [unchecked]';
       else if (el.type === 'file') line += el.files?.length ? ` files=${[...el.files].map(f => f.name).join(',')}` : ' (no file)';
@@ -105,11 +108,24 @@
   }
   // Visible error/alert banners on the page (role=alert, aria-live, and common error classes), de-duplicated —
   // the "why won't it submit" feedback agents otherwise reach for a screenshot to read.
+  // Visually-hidden text for screen readers (1px clipped live regions such as Workday's "page is loaded").
+  function srOnly(n) {
+    const r = n.getBoundingClientRect(); if (r.width <= 2 || r.height <= 2) return true;
+    const s = getComputedStyle(n);
+    return /rect\(0(px)?,? 0(px)?,? 0(px)?,? 0(px)?\)/.test(s.clip) || /inset\(50%\)/.test(s.clipPath) || (s.overflow === 'hidden' && r.width <= 4 && r.height <= 4);
+  }
+  function domClick(el, x, y, double) {
+    const o = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window, button: 0 };
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, { ...o, buttons: t.endsWith('down') ? 1 : 0 }));
+    if (typeof el.focus === 'function') { try { el.focus({ preventScroll: true }); } catch {} }
+    el.click();
+    if (double) { el.click(); el.dispatchEvent(new MouseEvent('dblclick', { ...o, detail: 2 })); }
+  }
   function collectAlerts() {
     const sel = '[role=alert], [aria-live=assertive], .invalid-feedback, .field-error, .form-error, .error-message, .errorMessage, .alert-danger, .alert-error, .Mui-error, [data-error]:not([data-error=""])';
     const seen = new Set(); const msgs = [];
     for (const n of deepAll(document, sel)) {
-      if (!visible(n) || (n.querySelector && n.querySelector(sel))) continue;   // visible leaves only
+      if (!visible(n) || srOnly(n) || (n.querySelector && n.querySelector(sel))) continue;   // visible leaves only
       const t = clean(n.innerText || n.textContent, 160);
       if (t && t.length < 200 && !seen.has(t)) { seen.add(t); msgs.push(t); }
       if (msgs.length >= 12) break;
@@ -282,8 +298,9 @@
       if (res.blocked) { el.scrollIntoView({ block: 'start', behavior: 'instant' }); scrollBy(0, -90); res = scan(); }
       if (res.blocked) { el.scrollIntoView({ block: 'end', behavior: 'instant' }); res = scan(); }
       const r = el.getBoundingClientRect();
-      if (res.blocked) return { x: r.left + r.width / 2, y: r.top + r.height / 2, covered: res.blocked ? name(res.blocked) : null, tag: el.tagName, type: el.type || '', rect: rectOf(el) };
-      return { x: res.x, y: res.y, covered: null, tag: el.tagName, type: el.type || '', rect: rectOf(el) };
+      const hidden = document.visibilityState === 'hidden';
+      if (res.blocked) return { x: r.left + r.width / 2, y: r.top + r.height / 2, covered: res.blocked ? name(res.blocked) : null, tag: el.tagName, type: el.type || '', rect: rectOf(el), hidden };
+      return { x: res.x, y: res.y, covered: null, tag: el.tagName, type: el.type || '', rect: rectOf(el), hidden };
     },
     focus(a) {
       const el = resolve(a);
@@ -390,9 +407,57 @@
     mark(a) { const el = resolve(a); el.setAttribute('data-agent-pick', a.nonce); return { tag: el.tagName, type: el.type || '' }; },
     jsClick(a) {
       const el = resolve(a); el.scrollIntoView({ block: 'center', behavior: 'instant' });
-      const r = el.getBoundingClientRect(); const o = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
-      for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, o));
-      el.click(); return { ok: true };
+      const r = el.getBoundingClientRect();
+      domClick(el, r.left + r.width / 2, r.top + r.height / 2, a.double); return { ok: true };
+    },
+    jsClickAt({ x, y, double }) {
+      const el = document.elementFromPoint(x, y); if (!el) throw new Error(`nothing at ${x},${y}`);
+      domClick(el, x, y, double); return { tag: el.tagName };
+    },
+    visibility() { return { hidden: document.visibilityState === 'hidden' }; },
+    // Hidden (background) tabs get no trusted input from Chrome, so these emulate it in the DOM: the events JS
+    // handlers listen for, plus the browser's default action where one matters (Enter submits, Backspace deletes…).
+    jsHover(a) {
+      const el = resolve(a); el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = el.getBoundingClientRect(); const o = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
+      for (const t of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove']) el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, { ...o, bubbles: !t.endsWith('enter') }));
+      return { x: o.clientX, y: o.clientY };
+    },
+    jsKey({ key, mods = 0, repeat = 1 }) {
+      let el = document.activeElement || document.body;
+      while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+      const keyName = key === 'Space' ? ' ' : key;
+      const codes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, PageUp: 33, PageDown: 34, Space: 32 };
+      const code = codes[key] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+      const o = { key: keyName, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, keyCode: code, which: code, bubbles: true, cancelable: true, composed: true,
+        altKey: !!(mods & 1), ctrlKey: !!(mods & 2), metaKey: !!(mods & 4), shiftKey: !!(mods & 8) };
+      const editable = (n) => n && (n.isContentEditable || (n.tagName === 'TEXTAREA') || (n.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color'].includes(n.type)));
+      const done = [];
+      for (let i = 0; i < repeat; i++) {
+        const go = el.dispatchEvent(new KeyboardEvent('keydown', o));
+        if (go && key.length === 1 && !(mods & 6)) el.dispatchEvent(new KeyboardEvent('keypress', { ...o, charCode: keyName.charCodeAt(0) }));
+        if (go) {
+          if (key === 'Enter') {
+            if (el.tagName === 'TEXTAREA' || el.isContentEditable) document.execCommand('insertText', false, '\n');
+            else if (el.tagName === 'INPUT' && el.form) { const sb = el.form.querySelector('[type=submit],button:not([type])'); el.form.requestSubmit ? el.form.requestSubmit(sb || undefined) : el.form.submit(); done.push('submitted the form'); }
+            else if (['A', 'BUTTON'].includes(el.tagName) || el.getAttribute('role') === 'button') { el.click(); done.push('activated the focused element'); }
+          } else if (key === 'Space' && !editable(el) && (['BUTTON', 'SUMMARY'].includes(el.tagName) || ['checkbox', 'radio'].includes(el.type) || /button|checkbox|switch|radio|tab|option/.test(el.getAttribute('role') || ''))) { el.click(); done.push('activated the focused element'); }
+          else if ((key === 'Backspace' || key === 'Delete') && editable(el)) document.execCommand(key === 'Backspace' ? 'delete' : 'forwardDelete');
+          else if (key === 'a' && (mods & 6) && editable(el)) { if (el.select) el.select(); else document.execCommand('selectAll'); }
+          else if (key === 'Tab') {
+            const f = [...document.querySelectorAll('a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"]),[contenteditable=true]')].filter(n => !n.disabled && visible(n));
+            const idx = f.indexOf(el); const nx = f[(idx + ((mods & 8) ? -1 : 1) + f.length) % f.length]; if (nx) { nx.focus(); el = nx; done.push('moved focus'); }
+          } else if (key.length === 1 && !(mods & 6) && editable(el)) document.execCommand('insertText', false, keyName);
+        }
+        el.dispatchEvent(new KeyboardEvent('keyup', o));
+      }
+      return { target: el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''), done: [...new Set(done)] };
+    },
+    // ms since the DOM last changed (observer installed on first call). The polling loop lives in the background
+    // script: page timers in a hidden tab are throttled (to once a minute after a while), so it can't run here.
+    domAge() {
+      if (!globalThis.__abMO) { globalThis.__abLast = Date.now(); globalThis.__abMO = new MutationObserver(() => { globalThis.__abLast = Date.now(); }); globalThis.__abMO.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true }); return 0; }
+      return Date.now() - globalThis.__abLast;
     },
     highlight(a) {
       const el = resolve(a); el.scrollIntoView({ block: 'center', behavior: 'instant' });

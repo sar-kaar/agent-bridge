@@ -3,7 +3,7 @@ pinned to that test browser (the user's real browsers are never touched). Run `a
 import json, subprocess, time, os, tempfile, http.server, threading, functools, shutil, queue, contextlib
 from playwright.sync_api import sync_playwright
 S = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(S)
-EXT = os.path.expanduser("~/.local/share/agent-bridge/extension")
+EXT = os.environ.get("AB_TEST_EXT") or os.path.expanduser("~/.local/share/agent-bridge/extension")
 J = lambda txt: json.loads(txt.split("\n\n--- page")[0])   # JSON part of an action result
 
 @contextlib.contextmanager

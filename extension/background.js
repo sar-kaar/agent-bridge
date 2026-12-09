@@ -353,6 +353,49 @@ async function humanMoveTo(tabId, x, y, modifiers = 0) {
   await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
   lastMouse = { x, y };
 }
+// Chrome does not deliver CDP (trusted) mouse/keyboard input to a hidden tab — it is silently dropped, while the call
+// still "succeeds". Agent tabs open in the BACKGROUND by default, so every input path checks this first and falls back
+// to DOM-level events in the page (isTrusted=false), saying so in its result.
+async function tabHidden(tabId) {
+  try { const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => document.visibilityState }); return r?.result === 'hidden'; }
+  catch { return false; }
+}
+const BG_NOTE = ' (background tab: Chrome drops real input to hidden tabs, so DOM events were used — isTrusted=false. If the site ignores them, ask the user before using tab_activate, which brings the tab to the front for real input.)';
+const bgRefuse = (what) => new Error(`this tab is in the background and Chrome does not deliver real ${what} to hidden tabs (it would silently do nothing). Use click/hover/press_key (they fall back to DOM events), or, with the user's OK, tab_activate the tab first if a real ${what} is required.`);
+// Chrome also cannot SHOW alert/confirm/prompt in a hidden tab: it answers them Cancel at once, so the page silently
+// gets "no" and the agent never learns a dialog appeared. While a tab is hidden we watch these calls in the page's own
+// world: each is recorded and answered by the tab's dialog policy (default manual → Cancel, the same as Chrome), and
+// the next action result reports it. When the tab is visible the calls pass straight through to the normal handling.
+async function bgDialogs(tabId, op) {
+  const s = S(tabId); s.bgArmed = true;
+  const [r] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', args: [op, s.dialogPolicy || 'manual', s.dialogPromptText || ''],
+    func: (op, policy, promptText) => {
+      const K = Symbol.for('agent-bridge.bg-dialogs');
+      let st = window[K];
+      if (!st) {
+        st = { log: [], policy, promptText, orig: { alert: window.alert, confirm: window.confirm, prompt: window.prompt } };
+        Object.defineProperty(window, K, { value: st });
+        const hid = () => document.visibilityState === 'hidden';
+        window.alert = function (m) { if (!hid()) return st.orig.alert.call(window, m); st.log.push({ type: 'alert', message: String(m ?? ''), answered: 'OK' }); };
+        window.confirm = function (m) { if (!hid()) return st.orig.confirm.call(window, m); const ok = st.policy === 'accept'; st.log.push({ type: 'confirm', message: String(m ?? ''), answered: ok ? 'OK' : 'Cancel' }); return ok; };
+        window.prompt = function (m, d) { if (!hid()) return st.orig.prompt.call(window, m, d); const ok = st.policy === 'accept'; const v = ok ? (st.promptText || d || '') : null; st.log.push({ type: 'prompt', message: String(m ?? ''), answered: ok ? JSON.stringify(v) : 'Cancel' }); return v; };
+      }
+      st.policy = policy; st.promptText = promptText;
+      return op === 'take' ? st.log.splice(0) : [];
+    } });
+  return r?.result || [];
+}
+const bgDialogNote = (list, policy) => list.map(d => `\n⚠ The page opened ${d.type}("${d.message.slice(0, 200)}") while the tab was in the background. Chrome cannot show dialogs in background tabs, so it was answered ${d.answered}${policy && policy !== 'manual' ? ' (by the dialog policy)' : d.type === 'alert' ? '' : '. If OK is what you want, set dialog_policy mode=accept for this tab and repeat the action, or (with the user\'s OK) tab_activate it and use handle_dialog.'}`).join('');
+// Wait until the page's DOM has been quiet for quietMs (SPAs keep rendering after load / after a click), up to maxMs.
+// The loop runs here, not in the page: timers in a hidden tab are throttled hard.
+async function settleDom(tab, quietMs = 500, maxMs = 4000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < maxMs) {
+    let age = 0; try { age = await inPage(tab, 'domAge'); } catch { return; }
+    if (age >= quietMs) return;
+    await sleep(150);
+  }
+}
 async function mouseAt(tabId, x, y, { clicks = 1, button = 'left', modifiers = 0, human = false } = {}) {
   await dbg(tabId);
   return withDialogGuard(tabId, async () => {
@@ -383,7 +426,13 @@ const MODS = { alt: 1, control: 2, ctrl: 2, meta: 4, cmd: 4, command: 4, shift: 
 const modMask = (list = []) => list.reduce((m, k) => m | (MODS[String(k).toLowerCase()] || 0), 0);
 async function clickTarget(tab, a) {
   const p = await targetPoint(tab, a);
-  if (p.untrustedOnly) { await inPage(tab, 'jsClick', tgt(a), a.frameId); return { note: ' (nested frame: used DOM click, isTrusted=false)' }; }
+  if (p.untrustedOnly) { await inPage(tab, 'jsClick', { ...tgt(a), double: a.double }, a.frameId); return { note: ' (nested frame: used DOM click, isTrusted=false)' }; }
+  if (p.hidden) {
+    if ((a.button && a.button !== 'left') || (a.modifiers && a.modifiers.length)) throw bgRefuse(a.button && a.button !== 'left' ? a.button + '-click' : 'modified click');
+    await bgDialogs(tab.id, 'arm').catch(() => {});
+    await inPage(tab, 'jsClick', { ...tgt(a), double: a.double }, a.frameId);
+    return { note: BG_NOTE };
+  }
   // No trustworthy point lands on the element itself — an overlay sits on top, or the box is zero-size/a wrapper.
   // For a plain left click, dispatch it on the element so its own handler fires, instead of clicking the overlay.
   if (p.covered && !a.double && (a.button || 'left') === 'left' && !(a.modifiers && a.modifiers.length)) {
@@ -407,6 +456,11 @@ async function pressKey(tabId, combo, repeat = 1) {
   else throw new Error(`unknown key ${key}. Use names like Enter, Tab, Escape, ArrowDown, F5, or a single character`);
   const commands = (mod & 2) && EDIT_CMDS[key.toLowerCase()] ? [EDIT_CMDS[key.toLowerCase()]] : undefined;
   if (mod & 7) text = '';
+  if (await tabHidden(tabId)) {
+    await bgDialogs(tabId, 'arm').catch(() => {});
+    const r = await inPage(await chrome.tabs.get(tabId), 'jsKey', { key, mods: mod, repeat });
+    return { background: true, note: `${BG_NOTE}${r.done.length ? ` → ${r.done.join(', ')}` : ''}` };
+  }
   await dbg(tabId);
   const base = { key: k, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers: mod };
   return withDialogGuard(tabId, async () => {
@@ -419,6 +473,10 @@ async function pressKey(tabId, combo, repeat = 1) {
 async function typeText(tabId, text, slowly = false, delayMs = 30) {
   await dbg(tabId);
   if (!slowly) return cdp(tabId, 'Input.insertText', { text });
+  if (await tabHidden(tabId)) {   // per-key events are dropped in hidden tabs; insertText still gets through
+    for (const ch of text) { if (ch === '\n') await pressKey(tabId, 'Enter'); else await cdp(tabId, 'Input.insertText', { text: ch }); if (delayMs) await sleep(delayMs); }
+    return;
+  }
   for (const ch of text) {
     if (ch === '\n') { await pressKey(tabId, 'Enter'); continue; }
     const code = ch.toUpperCase().charCodeAt(0);
@@ -438,6 +496,8 @@ async function objectIdFor(tab, a) {
 function waitLoadOrSettle(tabId, ms = 400) { return sleep(ms).then(async () => { const t = await chrome.tabs.get(tabId).catch(() => null); if (t?.status === 'loading') await waitLoad(tabId, 20000); }); }
 async function afterAction(tab, extra = '') {
   await sleep(250);
+  await settleDom(tab, 400, 3000).catch(() => {});
+  if (S(tab.id).bgArmed) { const dl = await bgDialogs(tab.id, 'take').catch(() => []); if (dl.length) extra += bgDialogNote(dl, S(tab.id).dialogPolicy); }
   const t = await chrome.tabs.get(tab.id).catch(() => null);
   if (t?.status === 'loading') { await waitLoad(tab.id, 20000); const t2 = await chrome.tabs.get(tab.id); return `${extra}\n(page navigated → ${t2.url}; take a new snapshot)`; }
   if (t && t.url !== tab.url) return `${extra}\n(URL changed → ${t.url})`;
@@ -600,18 +660,26 @@ const HANDLERS = {
     return (await afterAction(t, msg)) + dialogNote(r.dialog);
   },
   async click_xy({ tabId, x, y, double, button, modifiers, human }) {
-    const t = await resolveTab(tabId); const d = await mouseAt(t.id, x, y, { clicks: double ? 2 : 1, button: button || 'left', modifiers: modMask(modifiers), human });
+    const t = await resolveTab(tabId);
+    if (await tabHidden(t.id)) {
+      if ((button && button !== 'left') || (modifiers && modifiers.length)) throw bgRefuse('right/modified click');
+      await bgDialogs(t.id, 'arm').catch(() => {});
+      const r = await inPage(t, 'jsClickAt', { x, y, double });
+      return afterAction(t, `clicked ${x},${y} (${r.tag.toLowerCase()})${BG_NOTE}`);
+    }
+    const d = await mouseAt(t.id, x, y, { clicks: double ? 2 : 1, button: button || 'left', modifiers: modMask(modifiers), human });
     return (await afterAction(t, `clicked ${x},${y}`)) + dialogNote(d);
   },
   async hover(a) {
     const t = await resolveTab(a.tabId); const p = await targetPoint(t, a);
+    if (p.hidden) { const r = await inPage(t, 'jsHover', tgt(a), a.frameId); return `hovering at ${Math.round(r.x)},${Math.round(r.y)}${BG_NOTE}`; }
     await dbg(t.id);
     if (a.human) await humanMoveTo(t.id, p.x, p.y);
     else { await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); lastMouse = { x: p.x, y: p.y }; }
     return `hovering at ${Math.round(p.x)},${Math.round(p.y)}`;
   },
   async mouse({ tabId, action, x, y, button = 'left', deltaX = 0, deltaY = 0, modifiers, human }) {
-    const t = await resolveTab(tabId); await dbg(t.id); const mod = modMask(modifiers);
+    const t = await resolveTab(tabId); if (await tabHidden(t.id)) throw bgRefuse('mouse input'); await dbg(t.id); const mod = modMask(modifiers);
     if (action === 'wheel') await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, modifiers: mod });
     else if (action === 'move') { if (human) await humanMoveTo(t.id, x, y, mod); else { await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: mod }); lastMouse = { x, y }; } }
     else if (action === 'down' || action === 'up') await cdp(t.id, 'Input.dispatchMouseEvent', { type: action === 'down' ? 'mousePressed' : 'mouseReleased', x, y, button, clickCount: 1, modifiers: mod });
@@ -619,7 +687,7 @@ const HANDLERS = {
     return `mouse ${action} at ${x},${y}`;
   },
   async drag(a) {
-    const t = await resolveTab(a.tabId); await dbg(t.id);
+    const t = await resolveTab(a.tabId); if (await tabHidden(t.id)) throw bgRefuse('mouse drag'); await dbg(t.id);
     const from = await targetPoint(t, a.from || {});
     const to = a.to ? await targetPoint(t, a.to) : { x: a.toX, y: a.toY };
     if (to.x === undefined) throw new Error('give "to" target or toX/toY');
@@ -645,14 +713,16 @@ const HANDLERS = {
     if (hasTarget(a)) {
       const f = await inPage(t, 'focus', { ...tgt(a), select: clear }, a.frameId);
       if (f.type === 'file') throw new Error('this is a file input: use file_upload');
-      if (clear) { await dbg(t.id); await cdp(t.id, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', windowsVirtualKeyCode: 8 }); await cdp(t.id, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', windowsVirtualKeyCode: 8 }); }
+      if (clear) await pressKey(t.id, 'Backspace');
     }
     await typeText(t.id, content, a.slowly, a.delayMs);
     let d = null; if (a.submit) d = await pressKey(t.id, 'Enter');
-    return (await afterAction(t, `typed ${JSON.stringify(content.length > 40 ? content.slice(0, 40) + '…' : content)}${a.submit ? ' + Enter' : ''}`)) + dialogNote(d);
+    const bg = d && d.background ? d.note : ''; if (bg) d = null;
+    return (await afterAction(t, `typed ${JSON.stringify(content.length > 40 ? content.slice(0, 40) + '…' : content)}${a.submit ? ' + Enter' : ''}${bg}`)) + dialogNote(d);
   },
   async keyboard_type({ tabId, text, slowly, delayMs }) { const t = await resolveTab(tabId); await typeText(t.id, text, slowly, delayMs); return `typed ${text.length} chars into focused element`; },
-  async press_key({ tabId, key, repeat = 1 }) { const t = await resolveTab(tabId); const d = await pressKey(t.id, key, repeat); return (await afterAction(t, `pressed ${key}${repeat > 1 ? ` x${repeat}` : ''}`)) + dialogNote(d); },
+  async press_key({ tabId, key, repeat = 1 }) { const t = await resolveTab(tabId); let d = await pressKey(t.id, key, repeat); const bg = d && d.background ? d.note : ''; if (bg) d = null; return (await afterAction(t, `pressed ${key}${repeat > 1 ? ` x${repeat}` : ''}${bg}`)) + dialogNote(d); },
+  async settle({ tabId, quietMs, maxMs }) { const t = await resolveTab(tabId); const t0 = Date.now(); await settleDom(t, quietMs || 500, Math.min(maxMs || 5000, 15000)); return { ms: Date.now() - t0 }; },
   async select_option(a) {
     const t = await resolveTab(a.tabId);
     const r = await inPage(t, 'select', { ...tgt(a), value: a.value, values: a.values }, a.frameId);
