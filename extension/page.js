@@ -84,7 +84,37 @@
     if (el.getAttribute('aria-checked')) line += ` [checked=${el.getAttribute('aria-checked')}]`;
     if (el.getAttribute('aria-selected') === 'true') line += ' [selected]';
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') line += ' [disabled]';
+    const v = el.validity;
+    // Mark a field the page considers invalid (bad format, or aria-invalid set by the app after a failed submit) —
+    // skip plain "empty required" since [required] already shows that — so an agent reads the problem as text.
+    if (el.getAttribute('aria-invalid') === 'true' || (el.willValidate && v && !v.valid && !v.valueMissing)) {
+      const m = fieldError(el); line += m ? ` [invalid: "${clean(m, 80)}"]` : ' [invalid]';
+    }
     return line;
+  }
+  // The error text tied to a field: the browser's own constraint message, or the element named by
+  // aria-errormessage / aria-describedby when it reads like an error.
+  function fieldError(el) {
+    let m = (el.validationMessage || '').trim();
+    const ids = (el.getAttribute('aria-errormessage') || el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+    for (const id of ids) {
+      const n = document.getElementById(id);
+      if (n && visible(n)) { const t = clean(n.innerText || n.textContent, 120); if (t && (el.getAttribute('aria-errormessage') === id || /error|invalid|required|must|valid|please/i.test(t))) { m = t; break; } }
+    }
+    return m;
+  }
+  // Visible error/alert banners on the page (role=alert, aria-live, and common error classes), de-duplicated —
+  // the "why won't it submit" feedback agents otherwise reach for a screenshot to read.
+  function collectAlerts() {
+    const sel = '[role=alert], [aria-live=assertive], .invalid-feedback, .field-error, .form-error, .error-message, .errorMessage, .alert-danger, .alert-error, .Mui-error, [data-error]:not([data-error=""])';
+    const seen = new Set(); const msgs = [];
+    for (const n of deepAll(document, sel)) {
+      if (!visible(n) || (n.querySelector && n.querySelector(sel))) continue;   // visible leaves only
+      const t = clean(n.innerText || n.textContent, 160);
+      if (t && t.length < 200 && !seen.has(t)) { seen.add(t); msgs.push(t); }
+      if (msgs.length >= 12) break;
+    }
+    return msgs;
   }
   // Fuzzy option matching: exact value/text, then case/punctuation-insensitive, prefix, contains either way, word overlap.
   function bestOption(cands, want) {
@@ -209,8 +239,10 @@
         }
       };
       walk(document);
+      const alerts = collectAlerts();
+      const alertBlock = alerts.length ? '\n\n⚠ errors/alerts shown on the page:\n' + alerts.map(a => '  • ' + a).join('\n') : '';
       return { url: location.href, title: document.title, scroll: `${Math.round(scrollY)}/${Math.max(0, document.documentElement.scrollHeight - innerHeight)}`,
-        viewport: `${innerWidth}x${innerHeight}`, text: out.join('\n') + (truncated ? '\n… (truncated: raise maxChars, use viewportOnly, find, or scroll)' : '') };
+        viewport: `${innerWidth}x${innerHeight}`, text: out.join('\n') + (truncated ? '\n… (truncated: raise maxChars, use viewportOnly, find, or scroll)' : '') + alertBlock };
     },
     find({ text, selector, role: wantRole, exact = false, limit = 30 }) {
       let els = selector ? deepAll(document, selector) : deepAll(document, SEL);
