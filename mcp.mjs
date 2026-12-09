@@ -107,7 +107,7 @@ const TOOLS = [
   ['browser_select', 'Choose which connected browser/profile to control. browserId = an id from browsers_list, or a name such as "tor", "brave", "chrome", "firefox" (matches browser name or label).', S({ browserId: Str('id from browsers_list') }, ['browserId'])],
   // tabs & windows
   ['tabs_list', 'List tabs the agent may control: tabs in the purple "Agent" tab group (the user can drag tabs in to share them).', S({})],
-  ['tab_new', 'Prefer navigate in a tab you already opened; close finished tabs (tabs_cleanup). Open a new tab in the "Agent" tab group (uses the user\'s real profile and logins) and wait for it to load.', S({ url: Str('URL to open'), background: B('open without focusing it') })],
+  ['tab_new', 'Prefer navigate in a tab you already opened; close finished tabs (tabs_cleanup). Open a new tab in the "Agent" tab group (uses the user\'s real profile and logins) and wait for it to load. Opens SILENTLY in the background by default — it does not switch the user\'s active tab. You read the page from the returned snapshot, so you never need it focused; only pass background:false if the user explicitly asks to bring the tab to the foreground.', S({ url: Str('URL to open'), background: B('default true (open without stealing focus); false to focus it') })],
   ['tab_close', 'Close an agent tab.', S({ ...tab })],
   ['tab_activate', 'Bring an agent tab and its window to the front.', S({ ...tab })],
   ['tab_duplicate', 'Duplicate an agent tab (the copy also joins the Agent group).', S({ ...tab })],
@@ -243,7 +243,7 @@ const TOOLS = [
   ['history_search', 'Search browsing history (only if the user enabled it in the side panel).', S({ text: Str(''), maxResults: N(''), days: N('default 30') })],
   ['bookmarks_search', 'Search bookmarks (only if the user enabled it in the side panel).', S({ query: Str('') }, ['query'])],
   // real desktop terminal (KDE: konsole + tmux + spectacle). Runs real shell commands in a visible window you can screenshot.
-  ['terminal_open', 'Open a REAL terminal window on the desktop (a konsole running tmux) that you can type into and screenshot — e.g. for step-by-step evidence/PoC screenshots. Returns a terminal id. Optional command runs immediately, cwd sets the directory. Runs real shell commands on the user\'s machine; a window appears on their screen.', S({ command: Str('optional first command to run'), cwd: Str('optional working directory'), title: Str('optional label'), lines: N('lines of output to return') })],
+  ['terminal_open', 'Open a REAL terminal (a tmux session) you can run commands in and screenshot for evidence/PoCs. Returns a terminal id. It runs HEADLESS in the background — no window appears and it does NOT take over the user\'s screen, focus or keyboard; you read output as text. A konsole window is shown only momentarily if you call terminal_screenshot. Optional command runs immediately, cwd sets the directory. Runs real shell commands on the user\'s machine.', S({ command: Str('optional first command to run'), cwd: Str('optional working directory'), title: Str('optional label'), lines: N('lines of output to return') })],
   ['terminal_run', 'Type a command into a terminal and press Enter, as if typed by hand, then return its output AS PLAIN TEXT. This is how you read results — use it for your normal work; you do NOT need a screenshot to see output. waitMs = how long to wait for output before reading (default 1200). lines = how many lines to return (default 40).', S({ id: Str('terminal id from terminal_open'), command: Str('the command'), waitMs: N('wait before reading output, ms'), lines: N('') }, ['id', 'command'])],
   ['terminal_type', 'Type text into a terminal without pressing Enter (answer a prompt, send keystrokes). Set enter=true to also press Enter.', S({ id: Str(''), text: Str(''), enter: B('also press Enter'), lines: N('') }, ['id', 'text'])],
   ['terminal_read', 'Read the current visible text of a terminal (tmux pane). lines = last N lines.', S({ id: Str(''), lines: N('') }, ['id'])],
@@ -608,15 +608,13 @@ async function terminalOpen(a) {
   const session = `agentbridge-${process.pid}-${id}`;
   const cwd = a.cwd ? expand(a.cwd) : HOME;
   if (!fs.existsSync(cwd)) throw new Error(`cwd does not exist: ${cwd}`);
-  const proc = spawn('konsole', ['--separate', '--nofork', '-e', 'tmux', 'new-session', '-s', session, '-c', cwd], { detached: true, stdio: 'ignore' });
-  proc.unref();
-  let ok = false;
-  for (let i = 0; i < 40 && !ok; i++) { await napMs(150); try { execFileSync('tmux', ['has-session', '-t', session], { stdio: 'ignore' }); ok = true; } catch {} }
-  if (!ok) { try { process.kill(proc.pid); } catch {} throw new Error('konsole/tmux did not start within 6s'); }
-  TERMS.set(id, { session, pid: proc.pid, cwd });
+  // HEADLESS tmux — no konsole window, so it never steals the user's focus or keyboard. Commands run and output is
+  // read as text via tmux. A konsole window is attached lazily, only when terminal_screenshot needs a picture.
+  execFileSync('tmux', ['new-session', '-d', '-s', session, '-x', '220', '-y', '50', '-c', cwd]);
+  TERMS.set(id, { session, cwd, konsolePid: null });
   let tail = '';
-  if (a.command) { await napMs(600); tail = '\n\n' + await terminalRun({ id, command: a.command, lines: a.lines }); }   // let the shell draw its prompt first
-  return `opened terminal ${id} (konsole + tmux, cwd ${cwd})${tail}`;
+  if (a.command) { await napMs(300); tail = '\n\n' + await terminalRun({ id, command: a.command, lines: a.lines }); }   // let the shell draw its prompt first
+  return `opened terminal ${id} (headless tmux, cwd ${cwd}; runs in the background — no window appears until you screenshot it)${tail}`;
 }
 async function terminalRun(a) {
   const t = termGet(a.id);
@@ -679,8 +677,15 @@ for (const w of ws) { if (w.pid === ${pid}) { try { w.keepAbove = false; } catch
 }
 async function terminalScreenshot(a) {
   const t = termGet(a.id);
+  const { spawn } = await termCp();
+  // Attach a konsole to the headless tmux session JUST for this capture, then close it again, so normal operation
+  // stays windowless and never steals focus. The window is briefly shown only because the user asked for a picture.
+  const proc = spawn('konsole', ['--separate', '--nofork', '-e', 'tmux', 'attach', '-t', t.session], { detached: true, stdio: 'ignore' });
+  proc.unref();
+  await napMs(1000);   // let the konsole window map and tmux redraw
   const out = path.join(os.tmpdir(), `ab-term-${t.session}-${Date.now()}.png`);
-  await captureWindowByPid(t.pid, out);
+  try { await captureWindowByPid(proc.pid, out); }
+  finally { try { process.kill(proc.pid); } catch {} }   // close the temporary window → focus returns to the user
   const data = fs.readFileSync(out).toString('base64');
   fs.rmSync(out, { force: true });
   let note = `screenshot of terminal ${a.id}`;
@@ -694,7 +699,7 @@ async function terminalClose(a) {
   for (const id of ids) {
     const t = TERMS.get(id); if (!t) continue;
     try { execFileSync('tmux', ['kill-session', '-t', t.session], { stdio: 'ignore' }); } catch {}
-    try { process.kill(t.pid); } catch {}
+    try { if (t.konsolePid) process.kill(t.konsolePid); } catch {}
     TERMS.delete(id); closed.push(id);
   }
   return `closed terminal(s): ${closed.join(', ') || 'none'}`;

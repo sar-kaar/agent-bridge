@@ -510,10 +510,10 @@ const HANDLERS = {
     const ts = await agentTabs();
     return { allowAllTabs: (await cfg()).allowAllTabs, tabs: ts.map(tabInfo), note: ts.length ? undefined : 'No agent tabs yet: use tab_new.' };
   },
-  async tab_new({ url, background = false }) {
+  async tab_new({ url, background = true }) {   // default: open silently in the Agent group — do NOT steal the user's focus/active tab
     let win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
     let tab;
-    if (!win) { win = await chrome.windows.create({ url: url || 'about:blank' }); tab = win.tabs[0]; }
+    if (!win) { win = await chrome.windows.create({ url: url || 'about:blank', focused: !background }); tab = win.tabs[0]; }
     else tab = await chrome.tabs.create({ windowId: win.id, url: url || 'about:blank', active: !background });
     await addToAgentGroup(tab); lastTabId = tab.id;
     if (url) await waitLoad(tab.id);
