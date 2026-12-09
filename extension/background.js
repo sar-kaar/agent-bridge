@@ -564,6 +564,7 @@ const HANDLERS = {
   async get_html(a) { const t = await resolveTab(a.tabId); const s = await inPage(t, 'html', { ...tgt(a), inner: a.inner, maxChars: a.maxChars }, a.frameId); return trunc(s.html, a.maxChars || 50000); },
   async get_markdown(a) { const t = await resolveTab(a.tabId); const s = await inPage(t, 'markdown', { maxChars: a.maxChars }, a.frameId); return `URL: ${s.url}\nTitle: ${s.title}\n\n${s.markdown}`; },
   async get_links(a) { const t = await resolveTab(a.tabId); return inPage(t, 'links', { filter: a.filter, limit: a.limit }, a.frameId); },
+  async captcha_status(a) { const t = await resolveTab(a.tabId); const r = await inPage(t, 'captcha', {}, a.frameId); return r.summary + (r.present ? '\n' + JSON.stringify(r.providers) : ''); },
   async extract_tables(a) { const t = await resolveTab(a.tabId); return inPage(t, 'tables', { ...tgt(a), limit: a.limit, maxRows: a.maxRows }, a.frameId); },
   async page_info({ tabId, frameId }) {
     const t = await resolveTab(tabId); const st = TABSTATE.get(t.id);

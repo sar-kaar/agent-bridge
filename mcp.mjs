@@ -126,6 +126,7 @@ const TOOLS = [
   ['get_links', 'All visible links (text + absolute href), optionally filtered.', S({ ...tab, ...frame, filter: Str('substring of href or text'), limit: N('default 300') })],
   ['extract_tables', 'Extract HTML tables as arrays of rows (all visible tables, or one targeted table).', S({ ...tab, ...frame, ...target, limit: N('max tables, default 10'), maxRows: N('default 200') })],
   ['page_info', 'URL, title, readyState, viewport, scroll position, focused element, pending dialog, active routes.', S({ ...tab, ...frame })],
+  ['captcha_status', 'Report whether a CAPTCHA (hCaptcha / reCAPTCHA / Turnstile) is on the page and — crucially — whether it is a VISIBLE challenge the user must solve, or an INVISIBLE/passive one that needs no action (many forms embed a passive captcha that never shows). Use this instead of guessing from a screenshot or a raw DOM query, and before telling the user to "solve the captcha". Reporting only: never solve or bypass a captcha.', S({ ...tab, ...frame })],
   ['frames_list', 'List frames (iframes) of the tab with frameIds, for use with frameId on other tools.', S({ ...tab })],
   ['accessibility_tree', 'Chrome accessibility tree (roles, names, states) — useful for complex widgets.', S({ ...tab, maxChars: N('default 30000'), interestingOnly: B('default true') })],
   // interaction
@@ -264,7 +265,7 @@ const GROUPS = {
   core: ['wait_user', 'tabs_cleanup', 'file_dialog', 'download', 'browsers_list', 'browser_select', 'browser_launch', 'browser_shutdown', 'tor_check', 'tabs_list', 'tab_new', 'tab_close', 'tab_activate', 'navigate', 'history', 'snapshot', 'find', 'get_text', 'get_markdown', 'page_info',
     'click', 'type', 'press_key', 'select_option', 'set_checked', 'fill_form', 'file_upload', 'scroll', 'hover', 'wait_for', 'screenshot', 'screenshot_marked', 'evaluate',
     'handle_dialog', 'request_approval', 'ask_user', 'handoff', 'pick_element', 'notify_user'],
-  read: ['element_info', 'get_html', 'get_links', 'extract_tables', 'frames_list', 'accessibility_tree', 'highlight'],
+  read: ['element_info', 'get_html', 'get_links', 'extract_tables', 'frames_list', 'accessibility_tree', 'highlight', 'captcha_status'],
   interact: ['click_xy', 'mouse', 'drag', 'keyboard_type', 'focus', 'dialog_policy', 'wait', 'tab_duplicate', 'windows_list', 'window_resize'],
   network: ['console_messages', 'network_requests', 'network_request', 'network_request_body', 'websocket_messages', 'http_request', 'route_add', 'route_list', 'route_remove', 'network_settings'],
   state: ['cookies_get', 'cookies_set', 'cookies_delete', 'storage', 'clear_site_data', 'session_export', 'session_import', 'session_transfer'],

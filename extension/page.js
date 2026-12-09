@@ -311,6 +311,30 @@
       const list = (a.ref !== undefined || a.selector || a.text) ? [resolve(a)] : deepAll(document, 'table').filter(visible);
       return list.slice(0, a.limit || 10).map((t, i) => ({ index: i, rows: [...t.rows].slice(0, a.maxRows || 200).map(r => [...r.cells].map(c => clean(c.innerText, 200))) }));
     },
+    captcha() {
+      // Report CAPTCHA state factually so agents stop guessing from screenshots: present? and is it a VISIBLE
+      // challenge the user must solve, or invisible/passive (nothing to do)? Reporting only — never solves/bypasses.
+      const vis = (el) => { if (!el) return false; if (el.closest && el.closest('.grecaptcha-badge')) return false; const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 8 && r.height > 8 && s.visibility !== 'hidden' && s.display !== 'none' && +s.opacity !== 0 && el.offsetParent !== null; };
+      const scripts = [...document.querySelectorAll('script[src]')].map(s => s.src);
+      const found = [];
+      const add = (provider, frameSel, widgetSel, scriptRe) => {
+        const frames = deepAll(document, frameSel);
+        const widgets = widgetSel ? deepAll(document, widgetSel) : [];
+        const scriptLoaded = scripts.some(s => scriptRe.test(s));
+        if (!frames.length && !widgets.length && !scriptLoaded) return;
+        found.push({ provider, frames: frames.length, widgets: widgets.length, scriptLoaded, visibleChallenge: frames.some(vis) || widgets.some(vis) });
+      };
+      add('hCaptcha', 'iframe[src*="hcaptcha.com"]', '.h-captcha,[data-hcaptcha-widget-id]', /hcaptcha\.com/);
+      add('reCAPTCHA', 'iframe[src*="/recaptcha/"]', '.g-recaptcha', /recaptcha|gstatic\.com\/recaptcha/);
+      add('Turnstile', 'iframe[src*="challenges.cloudflare.com"]', '.cf-turnstile', /challenges\.cloudflare\.com/);
+      if (!found.length) return { present: false, visibleChallenge: false, providers: [], summary: 'No CAPTCHA detected on this page. Submit/continue normally.' };
+      const anyVisible = found.some(f => f.visibleChallenge);
+      const names = found.map(f => f.provider).join(', ');
+      const summary = anyVisible
+        ? `VISIBLE CAPTCHA challenge present (${names}). The USER must solve it in the browser — you cannot and must not solve or bypass it; hand off and wait.`
+        : `CAPTCHA present but INVISIBLE/passive (${names}): no challenge is shown and there is nothing to solve. Submit/continue normally — do NOT tell the user to solve a captcha unless one actually becomes visible.`;
+      return { present: true, visibleChallenge: anyVisible, providers: found, summary };
+    },
     findOption({ value }) {
       // options of an open custom dropdown / listbox / menu (Workday, React-Select, MUI, Greenhouse…)
       const sel = '[role=option], [role=menuitemradio], [role=menuitem], [role=treeitem], [data-automation-id=promptOption], [data-automation-id*=menuItem], .select__option, [class*="option" i][id*="option" i], li[data-value], ul[role=listbox] > li';
