@@ -775,7 +775,8 @@ const HANDLERS = {
   // ----- capture -----
   async screenshot(a) {
     const t = await resolveTab(a.tabId);
-    if (!t.active) { await chrome.tabs.update(t.id, { active: true }); await sleep(300); }
+    // NOTE: do NOT activate the tab. CDP Page.captureScreenshot grabs the renderer surface directly and works on a
+    // BACKGROUND tab, so there is no need to steal the user's focus / switch their active tab just to screenshot.
     await dbg(t.id);
     const format = a.format === 'jpeg' ? 'jpeg' : 'png';
     const params = { format, ...(format === 'jpeg' ? { quality: a.quality || 80 } : {}) };
