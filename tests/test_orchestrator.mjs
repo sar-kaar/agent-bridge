@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-orch-test-'));
 const BIN = path.join(T, 'bin'); fs.mkdirSync(BIN);
@@ -27,6 +28,9 @@ echo "wrote broken.py"`);
 // cline: JSON events; history reports our pid
 sh('cline', `if [ "$1" = history ]; then echo "[{\\"sessionId\\":\\"cl_123\\",\\"pid\\":$(cat ${T}/cline_pid),\\"cwd\\":\\"x\\",\\"startedAt\\":\\"2020-01-01\\"}]"; exit 0; fi
 echo $$ > ${T}/cline_pid
+if [[ "$*" == *FLAKY* ]] && [[ "$*" != *"continues an earlier task"* ]]; then echo "half" > half.txt; echo '{"type":"error","message":"Failed to process successful response: TypeError: The socket connection was closed unexpectedly (ECONNRESET)"}'; exit 1; fi
+if [ "$1" = --id ]; then echo '{"type":"error","message":"JSON output mode requires a prompt argument or piped stdin (interactive mode is unsupported)"}'; exit 1; fi
+if [[ "$*" == *"continues an earlier task"* ]] && [[ "$*" == *FLAKY* ]]; then [ -f half.txt ] && echo "done" > finished.txt; echo '{"type":"run_result","text":"resumed and finished"}'; exit 0; fi
 echo '{"type":"agent_event","event":{"type":"content_start","contentType":"reasoning","reasoning":"Think"}}'
 echo '{"type":"agent_event","event":{"type":"content_start","contentType":"reasoning","reasoning":"ing hard"}}'
 echo '{"type":"agent_event","event":{"type":"content_end","contentType":"reasoning","reasoning":"Thinking hard"}}'
@@ -112,6 +116,53 @@ await run('agent_run_all runs every agent, side by side, nothing copied back', a
   assert.equal(fs.readFileSync(path.join(d, 'script.py'), 'utf8'), "print('orig')\n");
   const g = r.match(/group (g\d+)/)[1];
   assert.match(await O.agentResult({ id: g, wait: 0 }), /The answer is 42/);
+});
+
+await run('persistence: after a restart (new process) a job can be read, continued and listed by its key', async () => {
+  const d = proj();
+  const r = await O.agentRun({ agent: 'kilo', task: 'write it', cwd: d, check: 'python3 -m py_compile broken.py', wait: 20 });
+  assert.match(r, /check_failed/);
+  const key = r.match(/persistent id (\d+-\d+)/)[1];
+  // a job that was mid-run when its MCP process died, and one whose worker is still running unsupervised
+  const fake = (k, pid) => { fs.mkdirSync(path.join(process.env.AGENT_BRIDGE_JOBS_DIR, k), { recursive: true });
+    fs.writeFileSync(path.join(process.env.AGENT_BRIDGE_JOBS_DIR, k, 'job.json'), JSON.stringify({ id: '1', agent: 'cline', task: 'half done', status: 'running', pid, dir: path.join(process.env.AGENT_BRIDGE_JOBS_DIR, k), logPath: '/nonexistent', started: Date.now(), cwd: d, opts: {} })); };
+  fake('999999-1', 999999); fake('999998-1', process.pid);
+  const script = `const O = await import(${JSON.stringify(path.resolve('lib/orchestrator.mjs'))});
+    console.log('RESULT:', await O.agentResult({ id: '${key}', wait: 0 }));
+    console.log('SEND:', await O.agentSend({ id: '${key}', message: 'FIX it', wait: 20 }));
+    console.log('LOST:', await O.agentResult({ id: '999999-1', wait: 0 }));
+    console.log('ORPHAN:', await O.agentResult({ id: '999998-1', wait: 0 }));
+    console.log('JOBS:', O.agentJobs());`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env: process.env, timeout: 60000 });
+  assert.match(out, /RESULT: job \d+-\d+ \[kilo\] check_failed/);
+  assert.match(out, /SEND: sent follow-up to kilo session ses_kilo1/); assert.match(out, /\] done/);
+  assert.equal(fs.readFileSync(path.join(d, 'broken.py'), 'utf8'), 'x = 1\n', 'follow-up output copied back');
+  assert.match(out, /LOST: job 999999-1 \[cline\] lost/);
+  assert.match(out, /ORPHAN: job 999998-1 \[cline\] orphaned — still running as pid/);
+  assert.match(O.agentJobs(), /Earlier jobs[\s\S]*999999-1: cline — lost/);
+});
+
+await run('workers outside PATH (e.g. ~/.opencode/bin) are still found and run', async () => {
+  const home = path.join(T, 'home'); const ob = path.join(home, '.opencode', 'bin'); fs.mkdirSync(ob, { recursive: true });
+  fs.copyFileSync(path.join(BIN, 'opencode'), path.join(ob, 'opencode')); fs.chmodSync(path.join(ob, 'opencode'), 0o755);
+  const d = proj();
+  const script = `const O = await import(${JSON.stringify(path.resolve('lib/orchestrator.mjs'))});
+    console.log(await O.agentsList());
+    console.log(await O.agentRun({ agent: 'opencode', task: 'edit', cwd: ${JSON.stringify(d)}, fallback: false, wait: 20 }));`;
+  const PATH = process.env.PATH.split(':').filter(p => p !== BIN && !fs.existsSync(path.join(p, 'opencode'))).join(':');   // hide every real opencode too
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env: { ...process.env, HOME: home, PATH }, timeout: 60000 });
+  assert.match(out, new RegExp(`opencode: installed \\(${ob.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}/opencode\\)`));
+  assert.match(out, /\[opencode\] done/);
+});
+
+await run('transient network drop: same session is resumed once and the work completes', async () => {
+  const d = proj();
+  const r = await O.agentRun({ agent: 'cline', task: 'FLAKY job', cwd: d, check: 'test -f finished.txt', wait: 25 });
+  assert.match(r, /auto-resumed: job \d+ \[cline\] failed — connection to the model dropped: .*ECONNRESET/);
+  assert.match(r, /\(same workspace, task restated\)/); assert.match(r, /\[cline\] done/); assert.match(r, /resumed and finished/);
+  assert.doesNotMatch(fs.readFileSync(CALLS, 'utf8'), /cline --id/, 'cline cannot resume headlessly: never pass --id');
+  assert.equal(fs.readFileSync(path.join(d, 'finished.txt'), 'utf8'), 'done\n', 'resumed in the same workspace, output copied back');
+  assert.equal(O.transientReason('ok\nwrote file'), '');
 });
 
 await run('helpers', async () => {
