@@ -55,8 +55,19 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
   secrets, passwords, API tokens, SSH/server logins, raw logs, or customer/student/employee/PII data — or the contents
   of private files — into a delegated task. Delegate only generic, reusable work (e.g. "write a log-scanner script that
   flags X"), then run the result against the sensitive data YOURSELF. When in doubt, do the data-touching step yourself.
-- Pass the real project `cwd` — workers don't all inherit it (opencode/kilo needed explicit fixes); if a worker writes
-  files to the wrong place, move them out and review before use, and don't let a worker loose near private files.
+- Workers are ISOLATED by default: each runs in an empty scratch folder holding only the `files` you list (relative to
+  `cwd`), so it can't read session dumps, .env files or other private files sitting in the project. What it creates or
+  changes is copied back to `cwd` afterwards, and every file that overwrites is backed up first — `agent_restore id`
+  undoes it. Use `isolate:false` only when the worker truly needs the whole project; a snapshot is taken first and you
+  are warned about private-looking files there. Isolation limits the working folder; it is NOT a sandbox.
+- Pass `check` (a syntax check or self-test, e.g. `bash -n x.sh && ./x.sh --selftest`) whenever the worker writes code.
+  The job is `done` only if the check exits 0; otherwise it is `check_failed` and nothing is copied back. Don't accept
+  a worker's own "done" for code you haven't checked.
+- Fixes go to the SAME worker with `agent_send id message` — it keeps its context, so don't repeat it.
+- A worker whose backend is down (rate limit, "high demand", usage limit, not installed) is retried on the next agent
+  automatically (`fallback`, default opencode → kilo → cline → kilocode); the result shows the trail.
+- For verdicts/analyses, cross-check: `agent_run_all` runs one task on several agents and shows the answers side by
+  side. Where they disagree, verify yourself. `agent_apply id` adopts one worker's files.
 - Give a clear, self-contained task and the project `cwd`. Then REVIEW what comes back — these agents act on their own
   (cline auto-approves), so verify their result and watch for mistakes/false positives before you rely on it or act.
 - You decide and are accountable for the outcome; a delegated agent is a worker, not the authority. A worker cannot

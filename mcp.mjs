@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { ORCH_TOOLS } from './lib/orchestrator.mjs';
 
 const HOME = os.homedir();
 const HUB = process.env.AGENT_BRIDGE_URL || 'ws://127.0.0.1:18765/agent';
@@ -251,11 +252,15 @@ const TOOLS = [
   ['terminal_close', 'Close a terminal you opened (its tmux session and konsole window). Omit id to close all you opened.', S({ id: Str('terminal id; omit for all') })],
   ['terminal_list', 'List the terminals you opened in this session.', S({})],
   // orchestrator: delegate heavy/repetitive work to other local CLI agents, each on its own model + credentials
-  ['agents_list', 'List the other AI coding agents you can delegate work to (opencode, kilo, kilocode, cline) and whether each is installed. Each runs on ITS OWN model and credentials — use them to offload long, repetitive or parallel work, then review their output yourself.', S({})],
-  ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. Give a clear, self-contained task and a cwd (the project directory). These agents act on their own (cline auto-approves actions), so delegate deliberately and review their output for mistakes/false positives before acting on it. It costs that agent\'s tokens, not yours. PRIVACY: workers run on EXTERNAL, often free third-party models — never put secrets, credentials, tokens, server logins, logs, customer/student/PII data or private file contents in the task. Delegate generic, reusable work (write a script/parser/tool); then run it against the sensitive data yourself.', S({ agent: Str('opencode | kilo | kilocode | cline | clixad | freebuff', ['opencode', 'kilo', 'kilocode', 'cline', 'clixad', 'freebuff']), task: Str('the full, self-contained instruction'), cwd: Str('working directory (the project); defaults to home'), wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)'), maxChars: N('cap the output text returned (default 8000)') }, ['agent', 'task'])],
-  ['agent_result', 'Get the status and output of a delegated agent job (from agent_run). Waits up to ~40s for it to finish; call again while it says still running.', S({ id: Str('job id'), wait: N('seconds to wait, 0-50 (default 40)'), maxChars: N('cap the output text returned (default 8000)') }, ['id'])],
-  ['agent_stop', 'Stop a delegated agent job (omit id to stop all).', S({ id: Str('job id; omit for all') })],
-  ['agent_jobs', 'List the delegated agent jobs in this session and their status.', S({})],
+  ['agents_list', 'List the other AI coding agents you can delegate work to (opencode, kilo, kilocode, cline, clixad, freebuff) and whether each is installed. Each runs on ITS OWN model and credentials — use them to offload long, repetitive or parallel work, then review their output yourself.', S({})],
+  ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. ISOLATED BY DEFAULT: the worker runs in an empty scratch folder holding only the `files` you list (paths inside cwd), so it cannot read other private files in the project; files it creates or changes are copied back to cwd when it finishes, after backing up whatever they overwrite (agent_restore undoes it). Pass isolate:false only when the worker needs the whole project — it then runs in cwd, a snapshot is taken first, and you are warned about private-looking files there. Pass `check` (e.g. "python3 -m py_compile x.py && python3 x.py --selftest") and the job only counts as done if that command exits 0; otherwise it is check_failed and nothing is copied back. If the worker\'s backend is down (rate limit, high demand, usage limit, not installed) the task moves to the next agent automatically (fallback). PRIVACY: workers run on EXTERNAL, often free third-party models — never put secrets, credentials, tokens, server logins, logs, customer/student/PII data or private file contents in the task or in `files`. Delegate generic, reusable work; then run it against sensitive data yourself.', S({ agent: Str('opencode | kilo | kilocode | cline | clixad | freebuff', ['opencode', 'kilo', 'kilocode', 'cline', 'clixad', 'freebuff']), task: Str('the full, self-contained instruction'), cwd: Str('the project directory: where `files` come from and where output is copied back. Without it the output stays in the job workspace.'), files: Arr({ type: 'string' }, 'files/folders (relative to cwd) to copy into the isolated workspace for the worker to read or edit'), isolate: B('default true. false = run directly in cwd (snapshot taken first; the worker can read everything there)'), check: Str('shell command run in the worker\'s folder after it exits; must exit 0 for the job to be done'), apply: B('default true: copy the worker\'s new/changed files back into cwd when done. false = leave them in the workspace (agent_apply later)'), fallback: { description: 'agents to try, in order, if this one\'s backend is unavailable (default opencode, kilo, cline, kilocode); false disables', anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'boolean' }] }, wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)'), stallSecs: N('warn that it may be stuck after this many seconds without new output (default 150; some workers think silently)'), maxChars: N('cap the output text returned (default 8000)') }, ['agent', 'task'])],
+  ['agent_result', 'Get the status and output of a delegated job (from agent_run / agent_send), or of a whole group (id g1, g2… from agent_run_all). Waits up to ~40s for it to finish; call again while it says still running. Follows a job that was moved to a fallback agent.', S({ id: Str('job id or group id'), wait: N('seconds to wait, 0-50 (default 40)'), maxChars: N('cap the output text returned (default 8000)') }, ['id'])],
+  ['agent_send', 'Send a follow-up message to the SAME worker session as a finished job (e.g. "the check failed with …, fix it"). The worker keeps its earlier context, so don\'t repeat it. Runs as a new job in the same folder; the original job\'s check is reused unless you pass one. Not available for freebuff.', S({ id: Str('the job to continue'), message: Str('what to tell the worker'), check: Str('optional check command (default: the original job\'s)'), wait: N('seconds to wait inline, 0-50 (default 40)'), timeout: N('max run seconds (default 1800)'), maxChars: N('cap the output text returned (default 8000)') }, ['id', 'message'])],
+  ['agent_run_all', 'Run the SAME task on several agents at once (each in its own isolated workspace, nothing copied back) and get their answers side by side, to cross-check. Use for verdicts and analyses where one worker may be wrong. Returns a group id for agent_result; agent_apply id=<job> adopts one worker\'s files.', S({ task: Str('the full, self-contained instruction'), agents: Arr({ type: 'string', enum: ['opencode', 'kilo', 'kilocode', 'cline', 'clixad', 'freebuff'] }, 'which agents (default: every installed one except freebuff)'), cwd: Str('project directory the files come from'), files: Arr({ type: 'string' }, 'files to copy into each workspace'), check: Str('check command run for each worker'), wait: N('seconds to wait inline, 0-50 (default 45)'), timeout: N('max run seconds each (default 1800)'), maxChars: N('total output cap (default 16000)') }, ['task'])],
+  ['agent_apply', 'Copy an isolated job\'s new/changed files into cwd (backing up anything they overwrite). For jobs run with apply:false, from agent_run_all, or whose check failed but you want the output anyway.', S({ id: Str('job id'), files: Arr({ type: 'string' }, 'only these (relative paths); default all'), cwd: Str('target folder (default: the job\'s cwd)') }, ['id'])],
+  ['agent_restore', 'Undo what a job did to the real folder: put back the previous versions of files it overwrote (or changed, for isolate:false jobs) and move files it created out to the job folder. Files changed again since are left alone. Undo follow-ups newest first.', S({ id: Str('job id') }, ['id'])],
+  ['agent_stop', 'Stop a delegated agent job or group (omit id to stop all).', S({ id: Str('job or group id; omit for all') })],
+  ['agent_jobs', 'List the delegated agent jobs and groups in this session and their status.', S({})],
 ];
 
 
@@ -275,7 +280,7 @@ const GROUPS = {
   security: ['scope_set', 'scope_get', 'replay_request', 'fuzz_request', 'har_export', 'find_secrets', 'extract_endpoints', 'security_headers', 'sink_monitor', 'sink_findings', 'js_sources', 'proxy_set', 'proxy_clear', 'proxy_status'],
   system: ['add_init_script', 'remove_init_script', 'inject_css', 'cdp_raw', 'clipboard_read', 'clipboard_write', 'history_search', 'bookmarks_search'],
   desktop: ['terminal_open', 'terminal_run', 'terminal_type', 'terminal_read', 'terminal_screenshot', 'terminal_close', 'terminal_list'],
-  orchestrator: ['agents_list', 'agent_run', 'agent_result', 'agent_stop', 'agent_jobs'],
+  orchestrator: ['agents_list', 'agent_run', 'agent_result', 'agent_send', 'agent_run_all', 'agent_apply', 'agent_restore', 'agent_stop', 'agent_jobs'],
 };
 const WANT = (process.env.AGENT_BRIDGE_TOOLSETS || 'all').split(',').map(x => x.trim());
 const ENABLED = WANT.includes('all') ? null : new Set(['core', ...WANT].flatMap(g => GROUPS[g] || [g]));
@@ -718,189 +723,7 @@ function terminalList() {
   return [...TERMS.entries()].map(([id, t]) => `${id}: session ${t.session}, pid ${t.pid}, cwd ${t.cwd}`).join('\n');
 }
 
-// ---------- orchestrator: delegate work to other local CLI agents, each on its OWN model/credentials ----------
-// We only shell out to agents the user already installed and configured; they read their own API keys from
-// their own configs. No key, token or credential is ever read, stored or passed by agent-bridge. Workers are
-// spawned with AGENT_BRIDGE_NO_ORCHESTRATOR=1, and the orchestrator tools are hidden under that flag, so a
-// worker cannot spawn more workers (one level deep, no runaway fan-out). NO_ORCH is defined near ENABLED above.
-// cwd handling differs per agent (verified on the system): opencode's `run` talks to a shared background service
-// with its OWN directory and ignores the spawn cwd, so it needs --standalone (a private server in the spawn cwd);
-// kilo/kilocode take an explicit --dir; cline honours the spawn cwd directly.
-const AGENTS = {
-  opencode: { bin: 'opencode', args: (task, cwd) => ['run', '--standalone', task] },
-  kilo:     { bin: 'kilo',     args: (task, cwd) => ['run', '--dir', cwd, task] },
-  kilocode: { bin: 'kilocode', args: (task, cwd) => ['run', '--dir', cwd, task] },   // same binary family as kilo
-  cline:    { bin: 'cline',    args: (task, cwd) => [task, '--json'] },              // cline runs in yolo/act mode by default
-  clixad:   { bin: 'clixad',   args: (task, cwd) => ['-p', task] },                  // headless run, READ-ONLY tools, free (ad-funded)
-};
-// cline --json is a raw event stream; the real answer is the final run_result/done text. Pull just that out.
-function parseClineJson(s) {
-  let text = '';
-  for (const line of s.split('\n')) {
-    const t = line.trim(); if (t[0] !== '{') continue;
-    try { const o = JSON.parse(t);
-      if (o.type === 'run_result' && typeof o.text === 'string') text = o.text;
-      else if (o.type === 'agent_event' && o.event && o.event.type === 'done' && typeof o.event.text === 'string') text = o.event.text;
-    } catch {}
-  }
-  return text.trim();
-}
-// freebuff's CLI has no "run a task and exit" mode — it's an interactive TUI (project picker, then a chat prompt).
-// We drive it headlessly inside a tmux session: open the project (Enter), type the task, submit, then read the pane
-// until it stops changing. Best-effort (the TUI can change between versions); output includes some UI chrome.
-const JOBS = new Map();
-let jobSeq = 0;
-const JOBS_DIR = path.join(HOME, '.cache', 'agent-bridge', 'agent-jobs');
-function jobLog(job, maxChars = 8000) {
-  try {
-    let s = fs.readFileSync(job.logPath, 'utf8');
-    if (job && job.agent === 'cline') { const a = parseClineJson(s); if (a) s = a; }   // raw event stream → final answer
-    if (job && job.agent === 'clixad') s = s.replace(/^\s*\[[^\]\n]*(credits|balance|step\(s\)|waived)[^\]\n]*\]\s*$/gm, '').replace(/^\s*assistant\s*/i, '').trimEnd();  // strip ad/credit status chrome
-    return s.length > maxChars ? '…(earlier output trimmed)\n' + s.slice(-maxChars) : s;
-  } catch { return ''; }
-}
-// Heuristic: did the worker DECLINE / flag the task rather than do it? (so the orchestrator surfaces it honestly
-// instead of relaying a refusal as if it were a real answer). A hint only — never used to bypass anything.
-function looksLikeRefusal(t) {
-  if (!t) return false;
-  const s = String(t).toLowerCase();
-  return /(i (can('| ?)?t|cannot|can not|won'?t|am (unable|not able)) (help|assist|comply|do (that|this)|continue|proceed|provide|create|write))|(against (my |our )?(policy|policies|guidelines|terms))|(i (must|have to|will) (decline|refuse|not))|(not (comfortable|able|allowed) to (help|assist|do|continue))|((this|the) (request|task|content|activity) (is|appears|seems|looks|may be).{0,40}(harmful|malicious|unsafe|disallowed|unethical|illegal|inappropriate|not allowed))|(flagged (as|for|due))|(violates .{0,25}(policy|guidelines|terms))/.test(s);
-}
-// Seconds since the job's output last grew (stall/hang detection), -1 if unknown.
-function jobIdleSecs(job) {
-  try { return Math.round((Date.now() - fs.statSync(job.logPath).mtimeMs) / 1000); } catch { return -1; }
-}
-async function jobWait(job, ms, maxChars) {
-  const end = Date.now() + ms;
-  while (job.status === 'running' && Date.now() < end) await napMs(500);
-  const head = `job ${job.id} [${job.agent}] ${job.status}${job.code != null ? ` (exit ${job.code})` : ''}${job.error ? ` — ${job.error}` : ''}`;
-  const out = jobLog(job, Math.min(Math.max(maxChars || 8000, 500), 200000));
-  if (job.status === 'running') {
-    const idle = jobIdleSecs(job);
-    const stall = idle > 25 ? ` NOTE: no new output for ${idle}s — it may be stuck; agent_stop id=${job.id} to end it now rather than wait for the timeout.` : '';
-    return `${head} — still running after ${Math.round(ms / 1000)}s.${stall} Call agent_result id=${job.id} to keep waiting.\n--- output so far ---\n${out}`;
-  }
-  const refused = (job.status === 'done' || job.status === 'failed') && looksLikeRefusal(out);
-  const warn = refused ? '\n\n⚠ This reads like a REFUSAL/FLAG, not a finished result. If the work is authorized it may be a false positive — do NOT treat it as the answer. Give the worker explicit authorization/scope and retry, delegate to a different agent, or do it yourself; and report the refusal to the user.' : '';
-  return `${head}${refused ? ' ⚠ worker may have declined — see note' : ''}\n--- output ---\n${out || '(no output captured)'}${warn}`;
-}
-async function agentsList() {
-  const { execFileSync } = await import('node:child_process');
-  const rows = [];
-  for (const [name, spec] of Object.entries(AGENTS)) {
-    let where = ''; try { where = execFileSync('which', [spec.bin], { encoding: 'utf8' }).trim(); } catch {}
-    rows.push(`  ${name}: ${where || 'NOT INSTALLED'}`);
-  }
-  let fb = ''; try { execFileSync('which', ['freebuff'], { stdio: 'ignore' }); fb = '/usr/local/bin/freebuff'; } catch {}
-  return 'Agents you can delegate to (each runs on its own model and credentials):\n' + rows.join('\n') +
-    `\n  freebuff: ${fb || 'NOT INSTALLED'} (interactive TUI, driven via tmux — best-effort)` +
-    '\nUse agent_run(agent, task, cwd). They run autonomously — delegate repetitive/long work, then review their output.';
-}
-// Drive freebuff's interactive TUI headlessly through tmux: open the project, type the task, read until it settles.
-async function agentRunFreebuff(a) {
-  if (NO_ORCH) throw new Error('nested orchestration is disabled inside a delegated agent.');
-  if (!a.task || !String(a.task).trim()) throw new Error('task is required');
-  const { execFileSync } = await import('node:child_process');
-  for (const b of ['tmux', 'freebuff']) { try { execFileSync('which', [b], { stdio: 'ignore' }); } catch { throw new Error(`"${b}" is not installed.`); } }
-  fs.mkdirSync(JOBS_DIR, { recursive: true });
-  const id = String(++jobSeq);
-  const dir = path.join(JOBS_DIR, `${process.pid}-${id}`); fs.mkdirSync(dir, { recursive: true });
-  const logPath = path.join(dir, 'out.log');
-  const session = `agentbridge-fb-${process.pid}-${id}`;
-  const cwd = a.cwd ? expand(a.cwd) : HOME;
-  if (!fs.existsSync(cwd)) throw new Error(`cwd does not exist: ${cwd}`);
-  const job = { id, agent: 'freebuff', task: String(a.task), session, logPath, cwd, status: 'running', started: Date.now(), code: null };
-  JOBS.set(id, job);
-  const timeoutMs = Math.min(Math.max(a.timeout || 1800, 30), 7200) * 1000;
-  const tmux = (...args) => execFileSync('tmux', args, { encoding: 'utf8' });
-  (async () => {
-    try {
-      tmux('new-session', '-d', '-s', session, '-x', '220', '-y', '50', '-c', cwd, 'freebuff', '--trust-agents');
-      await napMs(5000);                              // ascii splash + project picker
-      tmux('send-keys', '-t', session, 'Enter');       // open the current directory as the project
-      await napMs(3500);                              // chat prompt appears
-      tmux('send-keys', '-t', session, '-l', String(a.task));
-      await napMs(400);
-      tmux('send-keys', '-t', session, 'Enter');       // submit the task
-      // Done-detection: freebuff shows a live "working… 4m52s ■ Esc" spinner whose timer ticks every second, so the
-      // pane never stops changing while it thinks — raw "no change" never fires. So we track the busy→idle transition:
-      // once it has been busy, the moment the busy indicator is gone and the pane holds still, the answer is in.
-      const busyRe = /working[.…]|esc to interrupt|[■◼▪] *esc|\bthinking\b|\besc to cancel\b/i;
-      const end = Date.now() + timeoutMs; let prev = ''; let idle = 0; let flat = 0; let sawBusy = false; let settled = false; let died = false;
-      while (Date.now() < end && job.status === 'running') {
-        await napMs(3000);
-        let pane = ''; try { pane = tmux('capture-pane', '-p', '-t', session); } catch { died = true; break; }  // session gone (crash/exit)
-        try { fs.writeFileSync(logPath, pane); } catch {}
-        const busy = busyRe.test(pane);
-        const same = pane.trim() === prev.trim();
-        if (busy) { sawBusy = true; idle = 0; flat = 0; prev = pane; }
-        else if (sawBusy) { idle++; if (idle >= 2) { settled = true; break; } }            // was working, now idle ⇒ finished (~6s)
-        else if (same) { flat++; if (flat >= 4) { settled = true; break; } }                // very fast answer we never caught as busy (~12s)
-        else { flat = 0; prev = pane; }
-      }
-      // Only a response that actually settled is a success. A dead session, or a timeout mid-generation, is a failure
-      // — never report a half-finished or empty TUI as "done" (that would invite a false/hallucinated result).
-      if (job.status === 'running') {
-        if (settled) { job.status = 'done'; job.code = 0; }
-        else if (died) { job.status = 'failed'; job.error = 'freebuff exited before answering (needs `freebuff login`? crashed? or no project opened)'; }
-        else { job.status = 'failed'; job.error = 'freebuff did not finish within the timeout (still generating)'; }
-        job.ended = Date.now();
-      }
-    } catch (e) { job.status = 'failed'; job.error = String(e.message || e); }
-    finally { try { tmux('kill-session', '-t', session); } catch {} }
-  })();
-  job.timer = setTimeout(() => { try { tmux('kill-session', '-t', session); } catch {} if (job.status === 'running') { job.status = 'timeout'; job.ended = Date.now(); } }, timeoutMs + 5000);
-  const waitS = a.wait === undefined ? 45 : Math.min(Math.max(a.wait, 0), 50);
-  return `started freebuff job ${id} (interactive TUI driven via tmux, cwd ${cwd}).\n` + await jobWait(job, waitS * 1000, a.maxChars);
-}
-async function agentRun(a) {
-  if (NO_ORCH) throw new Error('nested orchestration is disabled inside a delegated agent.');
-  if (a.agent === 'freebuff') return agentRunFreebuff(a);
-  const spec = AGENTS[a.agent];
-  if (!spec) throw new Error(`unknown agent "${a.agent}". Options: ${Object.keys(AGENTS).join(', ')}, freebuff`);
-  if (!a.task || !String(a.task).trim()) throw new Error('task is required');
-  const { spawn, execFileSync } = await import('node:child_process');
-  try { execFileSync('which', [spec.bin], { stdio: 'ignore' }); } catch { throw new Error(`"${spec.bin}" is not installed.`); }
-  fs.mkdirSync(JOBS_DIR, { recursive: true });
-  const id = String(++jobSeq);
-  const dir = path.join(JOBS_DIR, `${process.pid}-${id}`); fs.mkdirSync(dir, { recursive: true });
-  const logPath = path.join(dir, 'out.log');
-  const fd = fs.openSync(logPath, 'w');
-  const cwd = a.cwd ? expand(a.cwd) : HOME;
-  if (!fs.existsSync(cwd)) { fs.closeSync(fd); throw new Error(`cwd does not exist: ${cwd}`); }
-  // PWD must be set too: Node's spawn({cwd}) changes the real working directory but leaves the inherited PWD env var
-  // stale, and some agents (opencode) read $PWD rather than the actual cwd — without this they run in the wrong folder.
-  const env = { ...process.env, PWD: cwd, AGENT_BRIDGE_NO_ORCHESTRATOR: '1' };
-  const child = spawn(spec.bin, spec.args(String(a.task), cwd), { cwd, env, stdio: ['ignore', fd, fd], detached: true });
-  const job = { id, agent: a.agent, task: String(a.task), pid: child.pid, logPath, cwd, status: 'running', started: Date.now(), code: null };
-  JOBS.set(id, job);
-  child.on('exit', (code, signal) => { if (job.status === 'running') { job.status = code === 0 ? 'done' : 'failed'; } job.code = code; job.signal = signal; job.ended = Date.now(); try { fs.closeSync(fd); } catch {} if (job.timer) clearTimeout(job.timer); });
-  child.on('error', (e) => { job.status = 'failed'; job.error = String(e.message || e); });
-  const timeoutS = Math.min(Math.max(a.timeout || 1800, 30), 7200);
-  job.timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} try { child.kill('SIGKILL'); } catch {} if (job.status === 'running') { job.status = 'timeout'; job.ended = Date.now(); } }, timeoutS * 1000);
-  const waitS = a.wait === undefined ? 40 : Math.min(Math.max(a.wait, 0), 50);
-  return `started ${a.agent} job ${id} (cwd ${cwd}, timeout ${timeoutS}s).\n` + await jobWait(job, waitS * 1000, a.maxChars);
-}
-async function agentResult(a) {
-  const job = JOBS.get(String(a.id));
-  if (!job) throw new Error(`no job "${a.id}" (jobs: ${[...JOBS.keys()].join(', ') || 'none'}).`);
-  const waitS = a.wait === undefined ? 40 : Math.min(Math.max(a.wait, 0), 50);
-  return jobWait(job, waitS * 1000, a.maxChars);
-}
-function agentStop(a) {
-  const ids = a.id != null ? [String(a.id)] : [...JOBS.keys()];
-  const stopped = [];
-  for (const id of ids) {
-    const j = JOBS.get(id); if (!j || j.status !== 'running') continue;
-    try { process.kill(-j.pid, 'SIGKILL'); } catch {} try { process.kill(j.pid, 'SIGKILL'); } catch {}
-    if (j.timer) clearTimeout(j.timer); j.status = 'stopped'; j.ended = Date.now(); stopped.push(id);
-  }
-  return `stopped job(s): ${stopped.join(', ') || 'none running'}`;
-}
-function agentJobs() {
-  if (!JOBS.size) return 'no agent jobs yet (use agent_run).';
-  return [...JOBS.values()].map(j => `${j.id}: ${j.agent} — ${j.status}${j.code != null ? ` (exit ${j.code})` : ''} — "${j.task.slice(0, 70)}"`).join('\n');
-}
+// ---------- orchestrator: see lib/orchestrator.mjs ----------
 
 // ---------- agent ergonomics: page-after-action, stale refs, chunked user waits, tab hygiene ----------
 const AFTER_SNAPSHOT = new Set(['click', 'type', 'select_option', 'fill_form', 'press_key', 'set_checked', 'navigate', 'tab_new', 'history', 'file_upload', 'handoff', 'click_xy', 'pick_option']);
@@ -912,7 +735,8 @@ let waitSeq = 0;
 const isErrPage = (m) => /showing error page|Cannot access contents of url "chrome-error/i.test(m);
 
 async function pageAfter(tabId, maxChars) {
-  await new Promise(r => setTimeout(r, 700));
+  // Single-page apps (Workday…) keep rendering after "load": wait until the DOM is quiet so the snapshot isn't a blank shell.
+  try { await call('settle', { tabId, quietMs: 500, maxMs: 6000 }, 12000); } catch { await new Promise(r => setTimeout(r, 700)); }
   try { const snap = await call('snapshot', { tabId, maxChars: maxChars || 9000 }, 30000); return `\n\n--- page now (refs below are current; no need to call snapshot) ---\n${typeof snap === 'string' ? snap : JSON.stringify(snap)}`; }
   catch (e) { return isErrPage(String(e.message)) ? '\n\n--- page now: the browser shows an error page (site unreachable or blocked); try another URL ---' : ''; }
 }
@@ -934,11 +758,7 @@ async function runToolPlus(name, args) {
   if (name === 'terminal_screenshot') return terminalScreenshot(args);
   if (name === 'terminal_close') return terminalClose(args);
   if (name === 'terminal_list') return terminalList();
-  if (name === 'agents_list') return agentsList();
-  if (name === 'agent_run') return agentRun(args);
-  if (name === 'agent_result') return agentResult(args);
-  if (name === 'agent_stop') return agentStop(args);
-  if (name === 'agent_jobs') return agentJobs();
+  if (ORCH_TOOLS[name]) return ORCH_TOOLS[name](args);
   if (name === 'download' && args.savePath) { await autoSelect(); return downloadTo(args); }
   if (name === 'tabs_cleanup') {
     const keep = new Set((args.keep || []).map(Number)); const closed = [];
