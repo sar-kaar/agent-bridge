@@ -42,6 +42,41 @@ ID); nothing secret lives in the repo. Then load the extension in your browser, 
 
 The badge turns **ON** by itself (native-messaging pairing). Check with `agent-bridge status`.
 
+## Brave/Chrome extension install modes
+
+| Mode | Description |
+|---|---|
+| **force_installed** (locked) | auto-installs and auto-updates, but the enable/disable toggle and Remove button are LOCKED (greyed out). |
+| **normal_installed** (recommended) | auto-installs and auto-updates from the hub, packed, no Developer mode needed, AND the user can enable/disable/remove it. |
+| **Load unpacked** (manual) | run `./agent-bridge unpacked`, then in brave://extensions enable Developer mode and click "Load unpacked" and choose `~/.local/share/agent-bridge/extension`. Drawback: it requires Developer mode to stay ON — turning Developer mode off disables the extension. |
+
+**Policy JSON options** (place in `/etc/brave/policies/managed/agent-bridge.json`):
+
+1. **force_installed** (locked):
+```json
+{
+  "ExtensionInstallForcelist": [
+    "kihpppckcggnjpjolpengbckipmmacmp;http://127.0.0.1:18765/crx/updates.xml"
+  ]
+}
+```
+
+2. **normal_installed** (recommended):
+```json
+{
+  "ExtensionSettings": {
+    "kihpppckcggnjpjolpengbckipmmacmp": {
+      "installation_mode": "normal_installed",
+      "update_url": "http://127.0.0.1:18765/crx/updates.xml"
+    }
+  }
+}
+```
+
+3. **Load unpacked** (manual): see steps above.
+
+After changing the policy file you must fully quit and reopen Brave for it to take effect.
+
 ## Tor and the separate agent browser
 Agents call `browser_launch {kind: "tor"}` (or `"agent"`). The browser starts on demand with the extension built in,
 labelled "Tor"; all tabs are controllable, the profile is wiped on every start/stop, DNS goes through Tor and WebRTC
