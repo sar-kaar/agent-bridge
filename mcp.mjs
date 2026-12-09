@@ -243,7 +243,7 @@ const TOOLS = [
   ['history_search', 'Search browsing history (only if the user enabled it in the side panel).', S({ text: Str(''), maxResults: N(''), days: N('default 30') })],
   ['bookmarks_search', 'Search bookmarks (only if the user enabled it in the side panel).', S({ query: Str('') }, ['query'])],
   // real desktop terminal (KDE: konsole + tmux + spectacle). Runs real shell commands in a visible window you can screenshot.
-  ['terminal_open', 'Open a REAL terminal (a tmux session) you can run commands in and screenshot for evidence/PoCs. Returns a terminal id. It runs HEADLESS in the background — no window appears and it does NOT take over the user\'s screen, focus or keyboard; you read output as text. A konsole window is shown only momentarily if you call terminal_screenshot. Optional command runs immediately, cwd sets the directory. Runs real shell commands on the user\'s machine.', S({ command: Str('optional first command to run'), cwd: Str('optional working directory'), title: Str('optional label'), lines: N('lines of output to return') })],
+  ['terminal_open', 'Open a REAL terminal (a tmux session) you can run commands in and screenshot for evidence/PoCs. Returns a terminal id. It runs HEADLESS in the background — no window appears and it does NOT take over the user\'s screen, focus or keyboard; you read output as text. A konsole window is shown only momentarily if you call terminal_screenshot. Optional command runs immediately, cwd sets the directory. Runs real shell commands on the user\'s machine. Pass show:true ONLY if the user explicitly wants to watch the terminal live (opens a visible konsole); default is headless/background.', S({ command: Str('optional first command to run'), cwd: Str('optional working directory'), title: Str('optional label'), lines: N('lines of output to return'), show: B('open a visible konsole to watch it live (default false = headless/background)') })],
   ['terminal_run', 'Type a command into a terminal and press Enter, as if typed by hand, then return its output AS PLAIN TEXT. This is how you read results — use it for your normal work; you do NOT need a screenshot to see output. waitMs = how long to wait for output before reading (default 1200). lines = how many lines to return (default 40).', S({ id: Str('terminal id from terminal_open'), command: Str('the command'), waitMs: N('wait before reading output, ms'), lines: N('') }, ['id', 'command'])],
   ['terminal_type', 'Type text into a terminal without pressing Enter (answer a prompt, send keystrokes). Set enter=true to also press Enter.', S({ id: Str(''), text: Str(''), enter: B('also press Enter'), lines: N('') }, ['id', 'text'])],
   ['terminal_read', 'Read the current visible text of a terminal (tmux pane). lines = last N lines.', S({ id: Str(''), lines: N('') }, ['id'])],
@@ -611,10 +611,15 @@ async function terminalOpen(a) {
   // HEADLESS tmux — no konsole window, so it never steals the user's focus or keyboard. Commands run and output is
   // read as text via tmux. A konsole window is attached lazily, only when terminal_screenshot needs a picture.
   execFileSync('tmux', ['new-session', '-d', '-s', session, '-x', '220', '-y', '50', '-c', cwd]);
-  TERMS.set(id, { session, cwd, konsolePid: null });
+  let konsolePid = null;
+  if (a.show) {   // the user asked to WATCH this terminal live: attach a visible konsole and keep it
+    const proc = spawn('konsole', ['--separate', '--nofork', '-e', 'tmux', 'attach', '-t', session], { detached: true, stdio: 'ignore' });
+    proc.unref(); konsolePid = proc.pid;
+  }
+  TERMS.set(id, { session, cwd, konsolePid });
   let tail = '';
-  if (a.command) { await napMs(300); tail = '\n\n' + await terminalRun({ id, command: a.command, lines: a.lines }); }   // let the shell draw its prompt first
-  return `opened terminal ${id} (headless tmux, cwd ${cwd}; runs in the background — no window appears until you screenshot it)${tail}`;
+  if (a.command) { await napMs(a.show ? 700 : 300); tail = '\n\n' + await terminalRun({ id, command: a.command, lines: a.lines }); }   // let the shell draw its prompt first
+  return `opened terminal ${id} (${a.show ? 'visible konsole' : 'headless tmux'}, cwd ${cwd}${a.show ? '' : '; background — no window until you screenshot it'})${tail}`;
 }
 async function terminalRun(a) {
   const t = termGet(a.id);
@@ -678,14 +683,18 @@ for (const w of ws) { if (w.pid === ${pid}) { try { w.keepAbove = false; } catch
 async function terminalScreenshot(a) {
   const t = termGet(a.id);
   const { spawn } = await termCp();
-  // Attach a konsole to the headless tmux session JUST for this capture, then close it again, so normal operation
-  // stays windowless and never steals focus. The window is briefly shown only because the user asked for a picture.
-  const proc = spawn('konsole', ['--separate', '--nofork', '-e', 'tmux', 'attach', '-t', t.session], { detached: true, stdio: 'ignore' });
-  proc.unref();
-  await napMs(1000);   // let the konsole window map and tmux redraw
+  const alive = (pid) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch { return false; } };
+  // Reuse the visible konsole if this terminal was opened with show:true; otherwise attach one JUST for this capture
+  // and close it again, so a headless terminal stays windowless and never steals focus.
+  let pid = t.konsolePid, temp = false;
+  if (!alive(pid)) {
+    const proc = spawn('konsole', ['--separate', '--nofork', '-e', 'tmux', 'attach', '-t', t.session], { detached: true, stdio: 'ignore' });
+    proc.unref(); pid = proc.pid; temp = true;
+    await napMs(1000);   // let the konsole window map and tmux redraw
+  }
   const out = path.join(os.tmpdir(), `ab-term-${t.session}-${Date.now()}.png`);
-  try { await captureWindowByPid(proc.pid, out); }
-  finally { try { process.kill(proc.pid); } catch {} }   // close the temporary window → focus returns to the user
+  try { await captureWindowByPid(pid, out); }
+  finally { if (temp) { try { process.kill(pid); } catch {} } }   // close only the temporary window → focus returns to the user
   const data = fs.readFileSync(out).toString('base64');
   fs.rmSync(out, { force: true });
   let note = `screenshot of terminal ${a.id}`;
