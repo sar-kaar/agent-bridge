@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { execFileSync as execFileSyncTerm } from 'node:child_process';
+import { execFileSync as execFileSyncTerm, spawn as spawnTerm } from 'node:child_process';
 import { ORCH_TOOLS } from './lib/orchestrator.mjs';
 import { ZERO_TOOLS } from './lib/zero.mjs';
 
@@ -600,9 +600,25 @@ function termRequireKDE() {
     throw new Error('terminal_* currently needs KDE Plasma with konsole + tmux + spectacle installed.');
 }
 function termGet(id) {
-  const t = TERMS.get(String(id));
+  let t = TERMS.get(String(id));
+  if (!t) {   // a terminal from before an MCP restart: its tmux session is still there, adopt it
+    let names = []; try { names = execFileSyncTerm('tmux', ['ls', '-F', '#S'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n'); } catch {}
+    const hit = names.filter(n => new RegExp(`^agentbridge-(\\d+)-${String(id).replace(/\D/g, '')}$`).test(n))
+      .find(n => { const pid = Number(n.split('-')[1]); if (pid === process.pid) return false; try { process.kill(pid, 0); return false; } catch { return true; } });
+    if (hit) { t = { session: hit, cwd: HOME, konsolePid: null, adopted: true }; TERMS.set(String(id), t); }
+  }
   if (!t) throw new Error(`no terminal "${id}". Open one with terminal_open first (open now: ${[...TERMS.keys()].join(', ') || 'none'}).`);
+  termEnsureVisible(t);
   return t;
+}
+// With visible terminals on (the user's setting), a terminal that has no window gets one the moment it is used, so the
+// user always sees the commands live, even in terminals opened headless or before a restart.
+function termEnsureVisible(t) {
+  if (!termShowDefault() || t.hidden || (t.konsolePid && termAlive(t))) return;
+  try {
+    const proc = spawnTerm('konsole', ['--separate', '--nofork', '-e', 'tmux', 'attach', '-t', t.session], { detached: true, stdio: 'ignore' });
+    proc.unref(); t.konsolePid = proc.pid; execFileSyncTerm('sleep', ['0.6']);
+  } catch {}
 }
 async function termCapture(session, lines) {
   const { execFileSync } = await termCp();
@@ -627,7 +643,7 @@ async function terminalOpen(a) {
   }
   // The user can make every terminal visible by default: ~/.config/agent-bridge/terminal.json {"show": true}
   // (or AGENT_BRIDGE_TERMINAL_SHOW=1). An explicit show:false still opens a headless one.
-  if (a.show === undefined) a = { ...a, show: termShowDefault() };
+  if (a.show === undefined) a = { ...a, show: termShowDefault() }; else if (a.show === false) a = { ...a, explicitHidden: true };
   if (a.show && !a.new) {   // one live window is enough: reuse the visible terminal we already have open
     const live = [...TERMS.entries()].reverse().find(([, t]) => t.konsolePid && termAlive(t));
     if (live) {
@@ -649,7 +665,7 @@ async function terminalOpen(a) {
     const proc = spawn('konsole', ['--separate', '--nofork', '-e', 'tmux', 'attach', '-t', session], { detached: true, stdio: 'ignore' });
     proc.unref(); konsolePid = proc.pid;
   }
-  TERMS.set(id, { session, cwd, konsolePid });
+  TERMS.set(id, { session, cwd, konsolePid, hidden: a.show === false && a.explicitHidden });
   let tail = '';
   if (a.command) { await napMs(a.show ? 700 : 300); tail = '\n\n' + await terminalRun({ id, command: a.command, lines: a.lines }); }   // let the shell draw its prompt first
   return `opened terminal ${id} (${a.show ? 'visible konsole' : 'headless tmux'}, cwd ${cwd}${a.show ? '' : '; background — no window until you screenshot it'})${tail}`;
