@@ -9,6 +9,8 @@ import readline from 'node:readline';
 import { execFileSync as execFileSyncTerm, spawn as spawnTerm } from 'node:child_process';
 import { ORCH_TOOLS } from './lib/orchestrator.mjs';
 import { ZERO_TOOLS } from './lib/zero.mjs';
+import { SEC_TOOLS, engagementStart, commandScopeCheck, logCommand } from './lib/security.mjs';
+import { SCAN_TOOLS } from './lib/scans.mjs';
 
 const HOME = os.homedir();
 const HUB = process.env.AGENT_BRIDGE_URL || 'ws://127.0.0.1:18765/agent';
@@ -248,7 +250,7 @@ const TOOLS = [
   ['bookmarks_search', 'Search bookmarks (only if the user enabled it in the side panel).', S({ query: Str('') }, ['query'])],
   // real desktop terminal (KDE: konsole + tmux + spectacle). Runs real shell commands in a visible window you can screenshot.
   ['terminal_open', 'Open a REAL terminal (a tmux session) you can run commands in and screenshot for evidence/PoCs. Returns a terminal id. It runs HEADLESS in the background — no window appears and it does NOT take over the user\'s screen, focus or keyboard; you read output as text. A konsole window is shown only momentarily if you call terminal_screenshot. Optional command runs immediately, cwd sets the directory. Runs real shell commands on the user\'s machine. When the user wants to SEE what you do ("show me", "live terminal", "PoC live"), pass show:true: a visible konsole opens (or the one already open is reused) — then run EVERY command through terminal_run in it, not in your own shell, so they watch it happen. If the user turned on visible terminals in ~/.config/agent-bridge/terminal.json, show defaults to true.', S({ command: Str('optional first command to run'), cwd: Str('optional working directory'), title: Str('optional label'), lines: N('lines of output to return'), show: B('open a visible konsole the user watches live (default: the user\'s setting, normally false = headless)'), new: B('with show:true, open another window instead of reusing the visible one') })],
-  ['terminal_run', 'Type a command into a terminal and press Enter, as if typed by hand, then return its output AS PLAIN TEXT. This is how you read results — use it for your normal work; you do NOT need a screenshot to see output. waitMs = how long to wait for output before reading (default 1200). lines = how many lines to return (default 40).', S({ id: Str('terminal id from terminal_open'), command: Str('the command'), waitMs: N('wait before reading output, ms'), lines: N('') }, ['id', 'command'])],
+  ['terminal_run', 'Type a command into a terminal and press Enter, as if typed by hand, then return its output AS PLAIN TEXT. This is how you read results — use it for your normal work; you do NOT need a screenshot to see output. waitMs = how long to wait for output before reading (default 1200). lines = how many lines to return (default 40).', S({ id: Str('terminal id from terminal_open'), command: Str('the command'), waitMs: N('wait before reading output, ms'), lines: N(''), force: B('run even though the active engagement\'s scope check refused it — ONLY after the user explicitly confirmed the target is authorized') }, ['id', 'command'])],
   ['terminal_type', 'Type text into a terminal without pressing Enter (answer a prompt, send keystrokes). Set enter=true to also press Enter.', S({ id: Str(''), text: Str(''), enter: B('also press Enter'), lines: N('') }, ['id', 'text'])],
   ['terminal_read', 'Read the current visible text of a terminal (tmux pane). lines = last N lines.', S({ id: Str(''), lines: N('') }, ['id'])],
   ['terminal_screenshot', 'Capture the terminal window as a PNG — ONLY for the user\'s evidence/PoC/report. Do NOT screenshot just to read output: terminal_run and terminal_read already give you the text. Brings the window to the front and captures it with spectacle; savePath also writes it to disk.', S({ id: Str(''), savePath: Str('optional path to also save the PNG') }, ['id'])],
@@ -266,6 +268,18 @@ const TOOLS = [
   ['agent_jobs', 'List the delegated agent jobs and groups in this session and their status.', S({})],
   // INFIX ZERO: the user's sealed, offline, self-evolving bug-hunting model (isolated Docker container,
   // no network egress, reachable only via its one loopback port). It ADVISES; the calling agent acts.
+  // security toolkit: playbooks for every phase (red, blue, bounty, pentest), local tooling, engagements, findings
+  ['sec_playbooks', 'Search the security playbook library (methodologies and checklists): recon/OSINT, web vuln hunting (IDOR, SSRF, XSS, SQLi, OAuth, JWT…), identity/AD/cloud, mobile, red team, BLUE TEAM (log triage, incident response, detection engineering, threat hunting, hardening, malware triage), triage and reporting. Use it at the start of a task and whenever you switch phase or vuln class, then read the playbook with sec_playbook.', S({ query: Str('keywords, e.g. "ssrf cloud metadata", "incident response linux", "oauth redirect"'), category: Str('methodology | recon | web | identity | cloud-infra | mobile | web3 | blueteam | reporting | toolkit') })],
+  ['sec_playbook', 'Read one playbook (SKILL.md, or another file in it such as payload lists) by name from sec_playbooks. Follow it.', S({ name: Str('playbook name, e.g. hunt-ssrf, pentest-methodology, blue-incident-response'), file: Str('optional file inside the playbook (default SKILL.md)'), maxChars: N('default 40000') }, ['name'])],
+  ['sec_toolkit', 'List the security tools installed on this machine by category (recon, network, web, AD, credentials, exploitation, secrets/code, cloud, mobile, reversing, blue team/forensics) and the wordlists (SecLists). Run tools with terminal_run, only against in-scope authorized targets.', S({ category: Str('optional category filter') })],
+  ['engagement_start', 'Start (or update) a security engagement and make it active: a folder ~/engagements/<name> with scope, authorization and rules on record, findings, evidence and a log of every terminal_run command. Required before active testing for bugbounty/pentest/vapt/redteam (scope + where the authorization comes from — ask the user if unknown). Also sets the browser scope so out-of-scope sites are blocked.', S({ name: Str('short name, e.g. "acme-h1" or "htb-tryout"'), type: Str('bugbounty | pentest | vapt | redteam | blueteam | ctf', ['bugbounty', 'pentest', 'vapt', 'redteam', 'blueteam', 'ctf']), allow: Arr({ type: 'string' }, 'in-scope assets: domains, *.wildcards, IPs, CIDRs, URLs'), deny: Arr({ type: 'string' }, 'explicitly out-of-scope assets (deny wins)'), authorization: Str('where permission comes from: program URL + policy, SOW/contract ref, CTF event, or "own lab"'), rules: Str('rules of engagement: rate limits, banned tests (DoS, social engineering), test accounts, hours'), window: Str('testing window'), notes: Str('') }, ['name', 'type'])],
+  ['engagement_status', 'Show the active engagement (scope, authorization, finding counts) and other engagements; activate=<name> switches, close:true deactivates.', S({ activate: Str(''), close: B('') })],
+  ['scope_check', 'Check hosts / URLs / IPs / CIDRs against the active engagement scope BEFORE testing them. Out-of-scope targets must not be touched.', S({ targets: Arr({ type: 'string' }, 'targets to check'), engagement: Str('optional, default the active one') }, ['targets'])],
+  ['finding_add', 'Record a confirmed finding in the active engagement (markdown + json). Cookies, Authorization headers, tokens, keys and passwords in the request/response/evidence are redacted automatically. Warns if the asset is out of scope or steps are missing.', S({ title: Str(''), severity: Str('critical | high | medium | low | info', ['critical', 'high', 'medium', 'low', 'info']), asset: Str('affected host/URL/IP'), vulnClass: Str('e.g. IDOR, SSRF, stored XSS'), cvss: Str('optional CVSS vector or score'), cwe: Str('optional CWE-…'), description: Str(''), steps: Str('numbered reproduction steps'), impact: Str('realistic impact'), remediation: Str(''), request: Str('raw HTTP request'), response: Str('relevant part of the response'), evidence: Str('other evidence text'), files: Arr({ type: 'string' }, 'evidence files to copy in (screenshots, HAR; text files are redacted)'), status: Str('confirmed (default) | suspected | duplicate | wontfix'), engagement: Str('') }, ['title', 'severity'])],
+  ['findings_list', 'List the findings of the active engagement, most severe first.', S({ engagement: Str('') })],
+  ['engagement_report', 'Write the engagement report (markdown): summary, scope, authorization, findings table and full findings with evidence. Returns the file path; review it before sharing.', S({ summary: Str('executive summary (default: counts)'), appendix: Str(''), engagement: Str('') })],
+  ['sec_scan', 'Run a typed, scope-checked scan recipe (no shell, validated params): nmap_top, nmap_ports, nmap_sweep, httpx_probe, subfinder, dnsx_resolve, whatweb, wafw00f, sslscan, nuclei, ffuf_dir, and blue-team tshark_summary (pcap). Needs an active engagement and an in-scope target; results are parsed, saved under the engagement\'s evidence/scans, and shown live to the user. Call without recipe to list recipes and params. For anything else use terminal_run.', S({ recipe: Str('recipe name; omit to list'), target: Str('host, URL, domain or CIDR (per recipe)'), params: { type: 'object', description: 'other recipe params, e.g. {"top":"200"} or {"ports":"22,80,443"} or {"file":"~/cap.pcap"}' }, timeoutSec: N('default 600, max 3000') })],
+  ['ioc_extract', 'Blue team: extract indicators of compromise from text or a file (logs, alerts, reports, phishing mail): URLs, domains, public/private IPs, emails, MD5/SHA1/SHA256, CVEs, MITRE ATT&CK IDs. Handles defanged input; output is defanged by default.', S({ text: Str(''), file: Str('path to a log/report file'), defang: B('default true') })],
   ['zero_status', 'Discover the INFIX ZERO model: is it running and does it have a trained brain yet. Call this before zero_ask. ZERO is a local, fully-offline, self-improving assistant specialised for authorized bug-bounty/zero-day hunting; it runs in a hard-isolated container and only gives advice (findings, techniques, triage, report drafts) — it never touches a target itself.', S({})],
   ['zero_ask', 'Ask INFIX ZERO to analyse code / an HTTP exchange / a target description and return likely vulnerabilities (with file:line + a trigger input), the right technique, triage, or a report draft. Offline and private: unlike the agent_run workers, ZERO runs locally on the user\'s own model and sees no external service — but it still only ASSISTS, and only for AUTHORIZED, in-scope programs. You must pass scopeOk:true to assert the target is in scope. Review its output; it proposes, you (and the user) dispose.', S({ task: Str('what you want: e.g. "find vulns in this handler", "best technique for this login flow", "draft a Bugcrowd report for this IDOR"'), context: Str('the code / HTTP request+response / target details to analyse'), scopeOk: B('must be true: you assert the target is an in-scope asset of an authorized program'), maxTokens: N('cap the answer length, 16-4096 (default 1024)'), timeout: N('max seconds to wait (default 120)') }, ['task', 'scopeOk'])],
 ];
@@ -289,6 +303,7 @@ const GROUPS = {
   desktop: ['terminal_open', 'terminal_run', 'terminal_type', 'terminal_read', 'terminal_screenshot', 'terminal_close', 'terminal_list'],
   orchestrator: ['agents_list', 'agent_run', 'agent_result', 'agent_send', 'agent_run_all', 'agent_apply', 'agent_restore', 'agent_stop', 'agent_jobs'],
   zero: ['zero_status', 'zero_ask'],
+  secops: ['sec_playbooks', 'sec_playbook', 'sec_toolkit', 'engagement_start', 'engagement_status', 'scope_check', 'finding_add', 'findings_list', 'engagement_report', 'ioc_extract', 'sec_scan'],
 };
 const WANT = (process.env.AGENT_BRIDGE_TOOLSETS || 'all').split(',').map(x => x.trim());
 const ENABLED = WANT.includes('all') ? null : new Set(['core', ...WANT].flatMap(g => GROUPS[g] || [g]));
@@ -672,11 +687,15 @@ async function terminalOpen(a) {
 }
 async function terminalRun(a) {
   const t = termGet(a.id);
+  const sc = commandScopeCheck(a.command);
+  if (sc.block && !a.force) throw new Error(sc.msg);
+  logCommand(a.command, `terminal ${a.id}${a.force && sc.block ? ', FORCED past scope check' : ''}`);
   const { execFileSync } = await termCp();
   execFileSync('tmux', ['send-keys', '-t', t.session, '-l', String(a.command ?? '')]);
   execFileSync('tmux', ['send-keys', '-t', t.session, 'Enter']);
   await napMs(Math.min(Math.max(a.waitMs ?? 1200, 0), 600000));
-  return await termCapture(t.session, a.lines || 40);
+  const out = await termCapture(t.session, a.lines || 40);
+  return sc.msg && !sc.block ? `${sc.msg}\n${out}` : out;
 }
 async function terminalType(a) {
   const t = termGet(a.id);
@@ -802,6 +821,21 @@ async function runToolPlus(name, args) {
   if (name === 'terminal_screenshot') return terminalScreenshot(args);
   if (name === 'terminal_close') return terminalClose(args);
   if (name === 'terminal_list') return terminalList();
+  if (name === 'engagement_start') {
+    const r = engagementStart(args);
+    let b = '';
+    if (r.browserScope.allow.length) { try { await autoSelect(); await call('scope_set', r.browserScope, 30000); b = `\nbrowser scope set: ${r.browserScope.allow.join(', ')}`; } catch (e) { b = `\n(browser scope not set: ${e.message})`; } }
+    return r.text + b;
+  }
+  if (name === 'engagement_status' && (args.close || args.activate)) {
+    const r = SEC_TOOLS.engagement_status(args);
+    try { await autoSelect(); const { activeEngagement } = await import('./lib/security.mjs'); const e = activeEngagement();
+      const allow = e ? e.scope.allow.filter(x => !x.includes('/') && !/^[\d.:]+$/.test(x)).map(x => x.replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '')) : [];
+      await call('scope_set', e && allow.length ? { allow, deny: e.scope.deny } : {}, 30000); return r + (e && allow.length ? `\nbrowser scope set: ${allow.join(', ')}` : '\nbrowser scope cleared'); }
+    catch (err) { return r + `\n(browser scope not updated: ${err.message})`; }
+  }
+  if (SEC_TOOLS[name]) return SEC_TOOLS[name](args);
+  if (SCAN_TOOLS[name]) return SCAN_TOOLS[name](args);
   if (ZERO_TOOLS[name]) return ZERO_TOOLS[name](args);
   if (ORCH_TOOLS[name]) return ORCH_TOOLS[name](args);
   if (name === 'download' && args.savePath) { await autoSelect(); return downloadTo(args); }
