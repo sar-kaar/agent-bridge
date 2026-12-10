@@ -304,6 +304,65 @@ async function onRequestPaused(tabId, s, p) {
 }
 
 // ---------- page-side calls ----------
+// Custom dropdowns (Workday prompts, React-Select, MUI…): open the widget, then find the option even when the list
+// is virtualized (only the rows in view exist) or nested ("Category > Item"; Workday's "How did you hear about us"),
+// falling back to the widget's own search box (type + Enter).
+async function pickCustomOption(t, a, want) {
+  const fid = a.frameId, target = { tabId: t.id, frameId: fid, ref: a.ref, selector: a.selector, label: a.label };
+  const path = want.includes('>') ? want.split('>').map(x => x.trim()).filter(Boolean) : [want];
+  const seen = new Set();
+  async function locate(v, allowSearch) {
+    let o = await scanFor(v, true);
+    if (!o.ref && o.open) o = await scanFor(v, false);
+    if (!o.ref && allowSearch) o = await searchFor(v);
+    return o;
+  }
+  // strict pass first (exact / prefix / substring), so a loose word match in the rows on screen ("Career Fair")
+  // never wins over the real option further down a virtualized list ("Career Site")
+  async function scanFor(v, strict) {
+    const find = (x) => inPage(t, 'findOption', { value: x, strict }, fid).catch(() => ({ open: false }));
+    let o = { open: false };
+    for (let i = 0; i < 12 && !o.ref; i++) { o = await find(v); if (o.ref || (o.open && i >= 3)) break; await sleep(250); }
+    if (o.ref) return o;
+    (o.options || []).forEach(x => seen.add(x));
+    if (o.open) {   // virtualized list: walk it
+      await inPage(t, 'scrollOptions', { reset: true }, fid).catch(() => {});
+      for (let i = 0; i < 60; i++) {
+        const m = await inPage(t, 'scrollOptions', {}, fid).catch(() => ({ moved: false }));
+        await sleep(120); o = await find(v); if (o.ref) return o;
+        (o.options || []).forEach(x => seen.add(x));
+        if (!m.moved) break;
+      }
+      await inPage(t, 'scrollOptions', { reset: true }, fid).catch(() => {});
+    }
+    return o;
+  }
+  async function searchFor(v) {   // widgets that filter as you type (Workday searches on Enter)
+    const find = (x) => inPage(t, 'findOption', { value: x }, fid).catch(() => ({ open: false }));
+    let o = { open: false };
+    {
+      await HANDLERS.type({ ...target, text: v, clear: true }).catch(() => {});
+      for (let i = 0; i < 6 && !o.ref; i++) { await sleep(300); o = await find(v); }
+      if (!o.ref) { await HANDLERS.press_key({ tabId: t.id, key: 'Enter' }).catch(() => {}); for (let i = 0; i < 10 && !o.ref; i++) { await sleep(300); o = await find(v); } }
+    }
+    return o;
+  }
+  let o = await inPage(t, 'findOption', { value: path[0] }, fid).catch(() => ({ open: false }));
+  if (!o.open) { await HANDLERS.click(target); await sleep(300); }
+  const picked = [];
+  for (let lvl = 0; lvl < path.length; lvl++) {
+    const v = path[lvl], last = lvl === path.length - 1;
+    o = await locate(v, lvl === 0);
+    if (!o.ref) throw new Error(o.open || seen.size ? `dropdown opened but no option like "${v}". Options seen: ${[...seen].slice(0, 40).join(' | ')}${path.length === 1 ? ' — for a nested list use "Category > Item"' : ''}` : 'clicked the dropdown but no option list appeared; take a snapshot and click the option directly');
+    await HANDLERS.click({ tabId: t.id, frameId: fid, ref: o.ref }); picked.push(o.text);
+    if (last && o.submenu && !o.exact) {   // matched a category, not the item itself: look inside it
+      await sleep(400); const inner = await locate(v, false);
+      if (inner.ref && inner.text !== o.text) { await HANDLERS.click({ tabId: t.id, frameId: fid, ref: inner.ref }); picked.push(inner.text); }
+    } else if (!last) await sleep(400);
+  }
+  return `selected "${picked.join(' > ')}" (custom dropdown)`;
+}
+
 async function inPage(tab, op, args = {}, frameId) {
   if (tab.__restricted) throw new Error(`cannot script browser-internal page ${tab.url}; navigate somewhere first`);
   const pend = TABSTATE.get(tab.id)?.dialog;
@@ -727,18 +786,11 @@ const HANDLERS = {
     const t = await resolveTab(a.tabId);
     const r = await inPage(t, 'select', { ...tgt(a), value: a.value, values: a.values }, a.frameId);
     if (!r.custom) return `selected ${r.selected.map(s => `"${s}"`).join(', ')}`;
-    // custom dropdown: open it, then click the best-matching option
-    const want = a.value ?? (a.values || [])[0];
-    await HANDLERS.click({ ...a, value: undefined, values: undefined });
-    let o = { open: false };
-    for (let i = 0; i < 16 && !o.ref; i++) { await sleep(250); o = await inPage(t, 'findOption', { value: want }, a.frameId); if (o.open && !o.ref && i >= 4) break; }
-    if (!o.ref && !o.open) { // some widgets filter as you type
-      await HANDLERS.type({ tabId: t.id, frameId: a.frameId, text: String(want), clear: false }).catch(() => {});
-      for (let i = 0; i < 8 && !o.ref; i++) { await sleep(300); o = await inPage(t, 'findOption', { value: want }, a.frameId); }
-    }
-    if (!o.ref) throw new Error(o.open ? `dropdown opened but no option like "${want}". Options: ${o.options.join(' | ')}` : 'clicked the dropdown but no option list appeared; take a snapshot and click the option directly');
-    await HANDLERS.click({ tabId: t.id, frameId: a.frameId, ref: o.ref });
-    return `selected "${o.text}" (custom dropdown)`;
+    const wants = (a.values && a.values.length ? a.values : [a.value]).filter(v => v != null).map(String);
+    if (!wants.length) throw new Error('value: give the option text to pick');
+    const out = [];
+    for (const w of wants) out.push(await pickCustomOption(t, a, w));
+    return out.join('\n');
   },
   async set_checked(a) {
     const t = await resolveTab(a.tabId); const want = a.checked !== false;

@@ -133,7 +133,7 @@
     return msgs;
   }
   // Fuzzy option matching: exact value/text, then case/punctuation-insensitive, prefix, contains either way, word overlap.
-  function bestOption(cands, want) {
+  function bestOption(cands, want, strict) {
     const n = (x) => String(x ?? '').toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9+#]+/g, ' ').trim();
     const w = n(want); if (!w && want !== '') return null;
     const tests = [
@@ -144,6 +144,7 @@
       c => n(c.text).length > 1 && w.includes(n(c.text)),
     ];
     for (const t of tests) { const hit = cands.find(c => n(c.text) && t(c)); if (hit) return hit; }
+    if (strict) return null;
     const ws = new Set(w.split(' ').filter(x => x.length > 2));
     let best = null, score = 0;
     for (const c of cands) { const k = n(c.text).split(' ').filter(x => ws.has(x)).length; if (k > score) { score = k; best = c; } }
@@ -384,15 +385,32 @@
         : `CAPTCHA present but INVISIBLE/passive (${names}): no challenge is shown and there is nothing to solve. Submit/continue normally — do NOT tell the user to solve a captcha unless one actually becomes visible.`;
       return { present: true, visibleChallenge: anyVisible, providers: found, summary };
     },
-    findOption({ value }) {
+    findOption({ value, strict }) {
       // options of an open custom dropdown / listbox / menu (Workday, React-Select, MUI, Greenhouse…)
       const sel = '[role=option], [role=menuitemradio], [role=menuitem], [role=treeitem], [data-automation-id=promptOption], [data-automation-id*=menuItem], .select__option, [class*="option" i][id*="option" i], li[data-value], ul[role=listbox] > li';
-      const els = deepAll(document, sel).filter(visible);
+      // selected-value pills (Workday "selectedItem") are role=option too but are not choices
+      const els = deepAll(document, sel).filter(e => visible(e) || (e.closest('[role=listbox]') && e.closest('[role=listbox]').getClientRects().length && e.getClientRects().length))
+        .filter(e => !/^(selectedItem|DELETE_charm)$/.test(e.getAttribute('data-automation-id') || '') && !e.closest('[data-automation-id=selectedItemList]'));
       if (!els.length) return { open: false };
       const otext = (e) => e.innerText || e.getAttribute('aria-label') || e.textContent || '';
-      const hit = bestOption(els.map(e => ({ o: e, text: clean(otext(e), 120), value: e.getAttribute('data-value') || '' })), value);
+      const hit = bestOption(els.map(e => ({ o: e, text: clean(otext(e), 120), value: e.getAttribute('data-value') || '' })), value, strict);
       if (!hit) return { open: true, options: els.slice(0, 40).map(e => clean(otext(e), 60)).filter(Boolean) };
-      return { open: true, ref: addRef(hit.o), text: hit.text };
+      const o = hit.o, exact = clean(otext(o), 120).toLowerCase() === String(value).trim().toLowerCase();
+      // a category that opens a sub-list (Workday "side charm", menus with aria-haspopup)
+      const submenu = !!(o.querySelector('[data-uxi-multiselectlistitem-hassidecharm=true]') || /true|menu|listbox/.test(o.getAttribute('aria-haspopup') || ''));
+      return { open: true, ref: addRef(o), text: hit.text, exact, submenu };
+    },
+    // Virtualized option lists (Workday, react-window/react-virtualized) only render the rows in view: scroll the
+    // open list so the next rows get rendered. Returns moved:false at the end.
+    scrollOptions({ reset }) {
+      const opt = deepAll(document, '[role=option], [data-automation-id=promptOption], [data-automation-id*=menuItem]').find(e => !e.closest('[data-automation-id=selectedItemList]'));
+      let box = opt && opt.parentElement;
+      while (box && box !== document.body && !(box.scrollHeight > box.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+      if (!box || box === document.body) return { moved: false, none: true };
+      if (reset) { box.scrollTop = 0; box.dispatchEvent(new Event('scroll')); return { moved: true }; }
+      const before = box.scrollTop, step = Math.max(box.clientHeight, (opt.getBoundingClientRect().height || 32) * 3);
+      box.scrollTop = before + step; box.dispatchEvent(new Event('scroll'));
+      return { moved: box.scrollTop > before };
     },
     check({ text, textGone, selector, selectorGone, urlContains }) {
       const norm = (x) => String(x || '').toLowerCase().replace(/\s+/g, ' ');

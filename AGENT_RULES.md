@@ -10,7 +10,7 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
 - Flow: `tab_new(url)` → read the page it returns → `click` / `type` / `fill_form` / `select_option` by ref.
   Every action already returns the updated page with fresh refs: do NOT call `snapshot` after each step.
 - If a ref is stale, the error includes the current page: use the new refs.
-- Dropdowns (native or custom, e.g. Workday): `select_option` with the visible option text. Radios/checkboxes:
+- Dropdowns (native or custom, e.g. Workday): `select_option` with the visible option text. Nested lists: `"Category > Item"` (or just the item). Radios/checkboxes:
   `set_checked` or `click` the label.
 - Fill fields and pick options with the real tools (`fill` / `fill_form` / `select_option` / `set_checked` / `click`),
   NEVER by setting `.value` or dispatching events through `evaluate`. React/Vue/Workday track their own state and
