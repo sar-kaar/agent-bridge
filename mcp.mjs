@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { ORCH_TOOLS } from './lib/orchestrator.mjs';
+import { ZERO_TOOLS } from './lib/zero.mjs';
 
 const HOME = os.homedir();
 const HUB = process.env.AGENT_BRIDGE_URL || 'ws://127.0.0.1:18765/agent';
@@ -239,7 +240,7 @@ const TOOLS = [
   ['remove_init_script', 'Remove an init script by identifier.', S({ ...tab, identifier: Str('') }, ['identifier'])],
   ['inject_css', 'Inject CSS into the page (hide banners, reveal hidden elements…).', S({ ...tab, ...frame, css: Str('') }, ['css'])],
   ['cdp_raw', 'Escape hatch: send any Chrome DevTools Protocol command to the agent tab (e.g. DOM.getDocument, Network.getCertificate). Mutating commands ask the user.', S({ ...tab, method: Str(''), params: { type: 'object' } }, ['method'])],
-  ['clipboard_read', 'Read the system clipboard (asks the user).', S({})],
+  ['clipboard_read', 'Read the system clipboard (asks the user unless approvals are off).', S({})],
   ['clipboard_write', 'Copy text to the system clipboard.', S({ text: Str('') }, ['text'])],
   ['history_search', 'Search browsing history (only if the user enabled it in the side panel).', S({ text: Str(''), maxResults: N(''), days: N('default 30') })],
   ['bookmarks_search', 'Search bookmarks (only if the user enabled it in the side panel).', S({ query: Str('') }, ['query'])],
@@ -261,6 +262,10 @@ const TOOLS = [
   ['agent_restore', 'Undo what a job did to the real folder: put back the previous versions of files it overwrote (or changed, for isolate:false jobs) and move files it created out to the job folder. Files changed again since are left alone. Undo follow-ups newest first.', S({ id: Str('job id') }, ['id'])],
   ['agent_stop', 'Stop a delegated agent job or group (omit id to stop all).', S({ id: Str('job or group id; omit for all') })],
   ['agent_jobs', 'List the delegated agent jobs and groups in this session and their status.', S({})],
+  // INFIX ZERO: the user's sealed, offline, self-evolving bug-hunting model (isolated Docker container,
+  // no network egress, reachable only via its one loopback port). It ADVISES; the calling agent acts.
+  ['zero_status', 'Discover the INFIX ZERO model: is it running and does it have a trained brain yet. Call this before zero_ask. ZERO is a local, fully-offline, self-improving assistant specialised for authorized bug-bounty/zero-day hunting; it runs in a hard-isolated container and only gives advice (findings, techniques, triage, report drafts) — it never touches a target itself.', S({})],
+  ['zero_ask', 'Ask INFIX ZERO to analyse code / an HTTP exchange / a target description and return likely vulnerabilities (with file:line + a trigger input), the right technique, triage, or a report draft. Offline and private: unlike the agent_run workers, ZERO runs locally on the user\'s own model and sees no external service — but it still only ASSISTS, and only for AUTHORIZED, in-scope programs. You must pass scopeOk:true to assert the target is in scope. Review its output; it proposes, you (and the user) dispose.', S({ task: Str('what you want: e.g. "find vulns in this handler", "best technique for this login flow", "draft a Bugcrowd report for this IDOR"'), context: Str('the code / HTTP request+response / target details to analyse'), scopeOk: B('must be true: you assert the target is an in-scope asset of an authorized program'), maxTokens: N('cap the answer length, 16-4096 (default 1024)'), timeout: N('max seconds to wait (default 120)') }, ['task', 'scopeOk'])],
 ];
 
 
@@ -281,6 +286,7 @@ const GROUPS = {
   system: ['add_init_script', 'remove_init_script', 'inject_css', 'cdp_raw', 'clipboard_read', 'clipboard_write', 'history_search', 'bookmarks_search'],
   desktop: ['terminal_open', 'terminal_run', 'terminal_type', 'terminal_read', 'terminal_screenshot', 'terminal_close', 'terminal_list'],
   orchestrator: ['agents_list', 'agent_run', 'agent_result', 'agent_send', 'agent_run_all', 'agent_apply', 'agent_restore', 'agent_stop', 'agent_jobs'],
+  zero: ['zero_status', 'zero_ask'],
 };
 const WANT = (process.env.AGENT_BRIDGE_TOOLSETS || 'all').split(',').map(x => x.trim());
 const ENABLED = WANT.includes('all') ? null : new Set(['core', ...WANT].flatMap(g => GROUPS[g] || [g]));
@@ -758,6 +764,7 @@ async function runToolPlus(name, args) {
   if (name === 'terminal_screenshot') return terminalScreenshot(args);
   if (name === 'terminal_close') return terminalClose(args);
   if (name === 'terminal_list') return terminalList();
+  if (ZERO_TOOLS[name]) return ZERO_TOOLS[name](args);
   if (ORCH_TOOLS[name]) return ORCH_TOOLS[name](args);
   if (name === 'download' && args.savePath) { await autoSelect(); return downloadTo(args); }
   if (name === 'tabs_cleanup') {

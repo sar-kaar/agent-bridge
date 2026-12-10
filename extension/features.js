@@ -45,9 +45,9 @@ async function assertScope(url) {
 
 // ----- risk assessment -----
 async function riskReason(op, p, st) {
+  if (st.approvalMode === 'off') return null;   // "Ask me before: nothing" means nothing — the user opted out of every prompt
   if (ALWAYS_ASK[op]) return ALWAYS_ASK[op];
   if (op === 'cdp_raw') return /\.(get|describe|query|search|resolve|enable|disable|request)[A-Z]?/.test(p.method || '') && !/^Input\./.test(p.method || '') ? null : `run raw DevTools command ${p.method}`;
-  if (st.approvalMode === 'off') return null;
   if (st.approvalMode === 'all') return INPUT_OPS.has(op) && op !== 'pick_element' ? `${op} ${summarize(p).slice(0, 160)}` : null;
   // 'risky' mode
   const tabOf = async () => resolveTab(p.tabId).catch(() => null);
