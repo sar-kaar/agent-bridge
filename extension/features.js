@@ -11,7 +11,7 @@ const MC = { stopped: false, log: [], pending: new Map(), seq: 0, picks: new Map
 const SETTINGS_DEFAULTS = { approvalMode: 'risky', allowHistory: false, scope: null, notifyApprovals: true };
 const settings = () => chrome.storage.local.get(SETTINGS_DEFAULTS);
 const RISKY_RE = /\b(submit|pay|payment|pay now|buy|purchase|order|place order|checkout|check out|send|delete|remove|destroy|erase|wipe|confirm|transfer|withdraw|deposit|post|publish|tweet|share|sign ?up|register|subscribe|unsubscribe|close account|deactivate|apply now|accept|agree|authori[sz]e|allow|grant|install|donate|book now|reserve|invite|merge|deploy|revoke|reset)\b/i;
-const INPUT_OPS = new Set(['click', 'click_xy', 'hover', 'mouse', 'drag', 'type', 'keyboard_type', 'press_key', 'select_option', 'set_checked', 'focus', 'fill_form', 'file_upload',
+const INPUT_OPS = new Set(['click', 'save_click', 'click_xy', 'hover', 'mouse', 'drag', 'type', 'keyboard_type', 'press_key', 'select_option', 'set_checked', 'focus', 'fill_form', 'file_upload',
   'navigate', 'history', 'tab_new', 'tab_close', 'tab_duplicate', 'evaluate', 'http_request', 'route_add', 'cookies_set', 'cookies_delete', 'storage', 'clear_site_data', 'emulate',
   'download', 'skill_run', 'cdp_raw', 'session_import', 'session_cookies', 'add_init_script', 'inject_css', 'clipboard_write', 'clipboard_read', 'network_settings', 'proxy_set', 'proxy_clear', 'scope_set', 'pick_element']);
 const ALWAYS_ASK = { session_export: 'export your logged-in session (cookies + storage) for this site', session_cookies: 'hand this site\'s session cookies to a local tool',
@@ -52,7 +52,7 @@ async function riskReason(op, p, st) {
   // 'risky' mode
   const tabOf = async () => resolveTab(p.tabId).catch(() => null);
   try {
-    if (op === 'click' || op === 'set_checked') {
+    if (op === 'click' || op === 'set_checked' || op === 'save_click') {
       const t = await tabOf(); if (!t || t.__restricted) return null;
       const i = await inPage(t, 'riskInfo', tgt(p), p.frameId);
       if (RISKY_RE.test(i.label) || (i.isSubmit && (i.payment || i.formButtons.some(b => RISKY_RE.test(b))))) return `${op === 'click' ? 'click' : 'toggle'} "${i.label || i.tag}"${i.payment ? ' (payment form!)' : ''}`;

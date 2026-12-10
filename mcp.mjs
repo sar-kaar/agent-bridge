@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { execFileSync as execFileSyncTerm } from 'node:child_process';
 import { ORCH_TOOLS } from './lib/orchestrator.mjs';
 import { ZERO_TOOLS } from './lib/zero.mjs';
 
@@ -190,7 +191,8 @@ const TOOLS = [
   ['performance_metrics', 'Load timing (TTFB, DOMContentLoaded, load, FCP, LCP) and runtime metrics (DOM nodes, listeners, JS heap, layout counts).', S({ ...tab })],
   // downloads
   ['download', 'Download a URL (absolute or relative to the tab) WITHOUT any save dialog. With savePath (a file path or a folder ending in /) the file is fetched with the tab\'s cookies and written exactly there; otherwise it goes to the browser download folder. Returns the saved path.', S({ ...tab, url: Str(''), savePath: Str('where to save, e.g. ~/Documents/report.pdf or ~/Documents/'), overwrite: B('replace an existing file (default false)'), filename: Str('browser download only: name relative to the download folder'), wait: B('default true') }, ['url'])],
-  ['file_dialog', 'See or cancel the desktop\'s native file dialog (Save As / Open / upload chooser) that a page or download opened, which page tools cannot reach. action "list" or "cancel". To save a file to a chosen place use download with savePath instead; to pick files for an upload use file_upload.', S({ action: Str('list | cancel', ['list', 'cancel']), title: Str('optional: only dialogs whose title contains this') }, ['action'])],
+  ['save_click', 'Click a button/link that SAVES A FILE ("Download", "Export", "Download attachment"…) and write that file exactly to savePath — no native Save dialog ever opens. Catches files the page builds in JavaScript (blob / <a download> / showSaveFilePicker) and ordinary browser downloads, which `download` cannot (it needs a URL). Use this whenever clicking would open a Save dialog. ' + TGT, S({ ...tab, ...frame, ...target, savePath: Str('file path, or a folder ending in / to keep the site\'s file name, e.g. ~/ctf/ or ~/Documents/report.pdf'), overwrite: B('replace an existing file (default false)'), timeoutMs: N('how long to wait for the file after the click (default 30000)'), human: B('human-like pointer path before clicking') }, ['savePath'])],
+  ['file_dialog', 'See or cancel the desktop\'s native file dialog (Save As / Open / upload chooser) that a page or download opened, which page tools cannot reach. action "list" or "cancel". It cannot type into the dialog: cancel it, then use save_click on the same button (or download with savePath when you have the URL); to pick files for an upload use file_upload.', S({ action: Str('list | cancel', ['list', 'cancel']), title: Str('optional: only dialogs whose title contains this') }, ['action'])],
   ['downloads_list', 'Recent downloads started by the agent or from agent tabs, with saved paths.', S({ limit: N('') })],
   ['download_wait', 'Wait for a download to finish and return its path.', S({ downloadId: N(''), timeoutMs: N('') }, ['downloadId'])],
   // ----- human in the loop -----
@@ -245,7 +247,7 @@ const TOOLS = [
   ['history_search', 'Search browsing history (only if the user enabled it in the side panel).', S({ text: Str(''), maxResults: N(''), days: N('default 30') })],
   ['bookmarks_search', 'Search bookmarks (only if the user enabled it in the side panel).', S({ query: Str('') }, ['query'])],
   // real desktop terminal (KDE: konsole + tmux + spectacle). Runs real shell commands in a visible window you can screenshot.
-  ['terminal_open', 'Open a REAL terminal (a tmux session) you can run commands in and screenshot for evidence/PoCs. Returns a terminal id. It runs HEADLESS in the background — no window appears and it does NOT take over the user\'s screen, focus or keyboard; you read output as text. A konsole window is shown only momentarily if you call terminal_screenshot. Optional command runs immediately, cwd sets the directory. Runs real shell commands on the user\'s machine. Pass show:true ONLY if the user explicitly wants to watch the terminal live (opens a visible konsole); default is headless/background.', S({ command: Str('optional first command to run'), cwd: Str('optional working directory'), title: Str('optional label'), lines: N('lines of output to return'), show: B('open a visible konsole to watch it live (default false = headless/background)') })],
+  ['terminal_open', 'Open a REAL terminal (a tmux session) you can run commands in and screenshot for evidence/PoCs. Returns a terminal id. It runs HEADLESS in the background — no window appears and it does NOT take over the user\'s screen, focus or keyboard; you read output as text. A konsole window is shown only momentarily if you call terminal_screenshot. Optional command runs immediately, cwd sets the directory. Runs real shell commands on the user\'s machine. When the user wants to SEE what you do ("show me", "live terminal", "PoC live"), pass show:true: a visible konsole opens (or the one already open is reused) — then run EVERY command through terminal_run in it, not in your own shell, so they watch it happen. If the user turned on visible terminals in ~/.config/agent-bridge/terminal.json, show defaults to true.', S({ command: Str('optional first command to run'), cwd: Str('optional working directory'), title: Str('optional label'), lines: N('lines of output to return'), show: B('open a visible konsole the user watches live (default: the user\'s setting, normally false = headless)'), new: B('with show:true, open another window instead of reusing the visible one') })],
   ['terminal_run', 'Type a command into a terminal and press Enter, as if typed by hand, then return its output AS PLAIN TEXT. This is how you read results — use it for your normal work; you do NOT need a screenshot to see output. waitMs = how long to wait for output before reading (default 1200). lines = how many lines to return (default 40).', S({ id: Str('terminal id from terminal_open'), command: Str('the command'), waitMs: N('wait before reading output, ms'), lines: N('') }, ['id', 'command'])],
   ['terminal_type', 'Type text into a terminal without pressing Enter (answer a prompt, send keystrokes). Set enter=true to also press Enter.', S({ id: Str(''), text: Str(''), enter: B('also press Enter'), lines: N('') }, ['id', 'text'])],
   ['terminal_read', 'Read the current visible text of a terminal (tmux pane). lines = last N lines.', S({ id: Str(''), lines: N('') }, ['id'])],
@@ -272,7 +274,7 @@ const TOOLS = [
 
 // ---------- toolsets (some clients cap the number of tools; e.g. AGENT_BRIDGE_TOOLSETS=core,network) ----------
 const GROUPS = {
-  core: ['wait_user', 'tabs_cleanup', 'file_dialog', 'download', 'browsers_list', 'browser_select', 'browser_launch', 'browser_shutdown', 'tor_check', 'tabs_list', 'tab_new', 'tab_close', 'tab_activate', 'navigate', 'history', 'snapshot', 'find', 'get_text', 'get_markdown', 'page_info',
+  core: ['wait_user', 'tabs_cleanup', 'file_dialog', 'download', 'save_click', 'browsers_list', 'browser_select', 'browser_launch', 'browser_shutdown', 'tor_check', 'tabs_list', 'tab_new', 'tab_close', 'tab_activate', 'navigate', 'history', 'snapshot', 'find', 'get_text', 'get_markdown', 'page_info',
     'click', 'type', 'press_key', 'select_option', 'set_checked', 'fill_form', 'file_upload', 'scroll', 'hover', 'wait_for', 'screenshot', 'screenshot_marked', 'evaluate',
     'handle_dialog', 'request_approval', 'ask_user', 'handoff', 'pick_element', 'notify_user'],
   read: ['element_info', 'get_html', 'get_links', 'extract_tables', 'frames_list', 'accessibility_tree', 'highlight', 'captcha_status'],
@@ -608,12 +610,32 @@ async function termCapture(session, lines) {
   const arr = txt.split('\n');
   return (lines && lines > 0 ? arr.slice(-lines) : arr).join('\n');
 }
+function termShowDefault() {
+  if (/^(1|true|yes)$/i.test(process.env.AGENT_BRIDGE_TERMINAL_SHOW || '')) return true;
+  try { return !!JSON.parse(fs.readFileSync(path.join(HOME, '.config', 'agent-bridge', 'terminal.json'), 'utf8')).show; } catch { return false; }
+}
+function termAlive(t) {
+  try { process.kill(t.konsolePid, 0); } catch { return false; }
+  try { execFileSyncTerm('tmux', ['has-session', '-t', t.session]); return true; } catch { return false; }
+}
 async function terminalOpen(a) {
   termRequireKDE();
   const { execFileSync, spawn } = await termCp();
   for (const bin of ['konsole', 'tmux', 'spectacle']) {
     try { execFileSync('which', [bin], { stdio: 'ignore' }); }
     catch { throw new Error(`"${bin}" not found on PATH; terminal_* needs konsole, tmux and spectacle.`); }
+  }
+  // The user can make every terminal visible by default: ~/.config/agent-bridge/terminal.json {"show": true}
+  // (or AGENT_BRIDGE_TERMINAL_SHOW=1). An explicit show:false still opens a headless one.
+  if (a.show === undefined) a = { ...a, show: termShowDefault() };
+  if (a.show && !a.new) {   // one live window is enough: reuse the visible terminal we already have open
+    const live = [...TERMS.entries()].reverse().find(([, t]) => t.konsolePid && termAlive(t));
+    if (live) {
+      const [lid, lt] = live; let tail = '';
+      if (a.cwd) execFileSync('tmux', ['send-keys', '-t', lt.session, '-l', `cd ${JSON.stringify(expand(a.cwd))}`]), execFileSync('tmux', ['send-keys', '-t', lt.session, 'Enter']);
+      if (a.command) tail = '\n\n' + await terminalRun({ id: lid, command: a.command, lines: a.lines });
+      return `reusing visible terminal ${lid} (the user is watching it live; run every command there with terminal_run)${tail}`;
+    }
   }
   const id = String(++termSeq);
   const session = `agentbridge-${process.pid}-${id}`;
@@ -767,6 +789,22 @@ async function runToolPlus(name, args) {
   if (ZERO_TOOLS[name]) return ZERO_TOOLS[name](args);
   if (ORCH_TOOLS[name]) return ORCH_TOOLS[name](args);
   if (name === 'download' && args.savePath) { await autoSelect(); return downloadTo(args); }
+  if (name === 'save_click') {
+    await autoSelect();
+    if (!args.savePath) throw new Error('savePath is required');
+    const r = await call('save_click', args, Math.min(args.timeoutMs || 30000, 180000) + 60000);
+    if (r && r.url && r.data == null) {
+      if (!/^https?:/.test(r.url)) throw new Error(`the page saved ${r.url.slice(0, 80)}, which cannot be fetched from here`);
+      const d = await downloadTo({ tabId: args.tabId, url: r.url, savePath: args.savePath, overwrite: args.overwrite });
+      return `saved to ${d.savedTo} (${d.bytes} bytes, ${d.contentType || 'unknown type'}; caught a ${r.how} to ${d.url}). No Save dialog was opened.`;
+    }
+    let target = safeWritePath(args.savePath);
+    if (/\/$/.test(args.savePath) || (fs.existsSync(target) && fs.statSync(target).isDirectory())) target = path.join(target, path.basename(String(r.name || 'download').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')) || 'download');
+    if (fs.existsSync(target) && !args.overwrite) throw new Error(`${target} already exists; pass overwrite:true or another savePath`);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const buf = Buffer.from(r.data, 'base64'); fs.writeFileSync(target, buf);
+    return `saved to ${target} (${buf.length} bytes; caught via ${r.how}${r.name ? `, site's name "${r.name}"` : ''}). No Save dialog was opened.`;
+  }
   if (name === 'tabs_cleanup') {
     const keep = new Set((args.keep || []).map(Number)); const closed = [];
     for (const id of [...OPENED]) if (!keep.has(id)) { try { await call('tab_close', { tabId: id }, 20000); closed.push(id); } catch {} OPENED.delete(id); }

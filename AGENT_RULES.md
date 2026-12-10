@@ -23,8 +23,10 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
 - If a site fights automation (a click is ignored, or movement-based bot detection), retry `click`/`hover` with
   `human: true` — the pointer then travels a human-like path with small delays before acting.
 - Logins, CAPTCHAs, 2FA: `handoff` (if it answers "still waiting", call `wait_user`). Never type the user's passwords.
-- Files: `download` with `savePath` saves exactly where you choose (no dialog). A native Save/Open dialog open?
-  `file_dialog` action `list` / `cancel`. Uploads: `file_upload` with absolute paths.
+- Files: a button that saves a file ("Download", "Download attachment", "Export") → `save_click` with `savePath`: it
+  clicks and writes the file exactly there, and no Save dialog opens (works for files built in JavaScript / blob: links,
+  which `download` cannot fetch). Have a plain URL? `download` with `savePath`. A native Save/Open dialog already open?
+  `file_dialog` action `cancel`, then `save_click` the same button. Uploads: `file_upload` with absolute paths.
 - Reuse tabs with `navigate`; call `tabs_cleanup` when a task is done or more than ~8 tabs are open.
 - Work in the BACKGROUND — don't hijack the user's screen. `tab_new` opens silently and you read the page from the
   returned snapshot, so you never need the tab focused. Do NOT call `tab_activate` (it switches the user's active tab)
@@ -41,7 +43,11 @@ so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workf
   `terminal_*` tools: `terminal_open` (a HEADLESS tmux session) → `terminal_run` (types a command and returns its output
   as text) → `terminal_screenshot` (PNG, only when you need the picture) → `terminal_close`.
 - These run in the BACKGROUND: no window appears and they do NOT grab the user's focus or keyboard. A konsole window is
-  shown only for the instant a screenshot is taken, then closed. Work this way — don't try to raise a visible terminal.
+  shown only for the instant a screenshot is taken, then closed. Work this way by default.
+- When the user asks to SEE your work live ("show me", "live terminal", "PoC live", "what commands you run"): open ONE
+  terminal with `terminal_open show:true` (a visible konsole; an open one is reused) and run EVERY command through
+  `terminal_run` in it — not in your own shell/Bash tool — for the rest of the task, so they watch each command and its
+  output. If ~/.config/agent-bridge/terminal.json has {"show": true}, terminals are visible by default.
 - They run real shell commands on the user's machine; confirm first for anything destructive, exactly as you would for a
   shell command. Only terminals you opened are touched — never the user's own.
 - `terminal_type` (enter=false) answers interactive prompts; `terminal_read` re-reads the visible text.

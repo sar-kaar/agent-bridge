@@ -363,6 +363,44 @@ async function pickCustomOption(t, a, want) {
   return `selected "${picked.join(' > ')}" (custom dropdown)`;
 }
 
+// ----- save_click: catch a file the page saves from JS (FileSaver/<a download> blobs, showSaveFilePicker) or a
+// browser download it starts, so no native Save dialog ever opens. Runs in the page's MAIN world.
+function abSaveHook(timeoutMs) {
+  window.__abSaved = null; window.__abArmed = Date.now() + timeoutMs;
+  if (window.__abSaveHooked) return true;
+  window.__abSaveHooked = true;
+  const armed = () => Date.now() < window.__abArmed;
+  const toB64 = async (blob) => { const u = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+  const grab = async (name, blob, how) => { window.__abSaved = { pending: true }; try { window.__abSaved = { name, type: blob.type, size: blob.size, b64: await toB64(blob), how }; } catch (e) { window.__abSaved = { error: String(e && e.message || e) }; } };
+  const handleA = (a) => {
+    if (!armed() || !a.href) return false;
+    const href = a.href, inline = /^(blob|data):/.test(href);
+    if (!a.hasAttribute('download') && !inline) return false;
+    let name = a.getAttribute('download') || ''; if (!name && !inline) try { name = decodeURIComponent(new URL(href).pathname.split('/').pop()); } catch {}
+    window.__abArmed = 0;
+    if (inline) fetch(href).then(r => r.blob()).then(b => grab(name || 'download', b, 'link'), e => { window.__abSaved = { error: 'could not read ' + href.slice(0, 40) + ': ' + e }; });
+    else window.__abSaved = { url: href, name, how: 'link' };
+    return true;
+  };
+  const oClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () { if (handleA(this)) return; return oClick.call(this); };
+  const oDispatch = EventTarget.prototype.dispatchEvent;
+  EventTarget.prototype.dispatchEvent = function (ev) { if (this instanceof HTMLAnchorElement && ev && ev.type === 'click' && handleA(this)) return false; return oDispatch.call(this, ev); };
+  document.addEventListener('click', (e) => { const a = e.target && e.target.closest && e.target.closest('a[href]'); if (a && handleA(a)) e.preventDefault(); }, true);
+  if (window.showSaveFilePicker) {
+    const oPick = window.showSaveFilePicker;
+    window.showSaveFilePicker = async function (opts = {}) {
+      if (!armed()) return oPick.call(this, opts);
+      window.__abArmed = 0;
+      const name = opts.suggestedName || 'download', chunks = [];
+      const add = (d) => { if (d && d.type === 'write') d = d.data; if (d == null || (d && (d.type === 'seek' || d.type === 'truncate'))) return; chunks.push(d instanceof Blob ? d : new Blob([d])); };
+      const mk = () => { const w = new WritableStream({ write: add, close: () => grab(name, new Blob(chunks), 'save-picker') }); w.write = async (d) => add(d); w.seek = async () => {}; w.truncate = async () => {}; w.close = async () => grab(name, new Blob(chunks), 'save-picker'); return w; };
+      return { kind: 'file', name, createWritable: async () => mk(), getFile: async () => new File(chunks, name), queryPermission: async () => 'granted', requestPermission: async () => 'granted', isSameEntry: async () => false };
+    };
+  }
+  return true;
+}
+
 async function inPage(tab, op, args = {}, frameId) {
   if (tab.__restricted) throw new Error(`cannot script browser-internal page ${tab.url}; navigate somewhere first`);
   const pend = TABSTATE.get(tab.id)?.dialog;
@@ -1059,6 +1097,44 @@ const HANDLERS = {
     return { timingMs: nav.result.value, metrics: Object.fromEntries(m.metrics.filter(x => keep.includes(x.name)).map(x => [x.name, x.name.includes('Heap') ? `${(x.value / 1048576).toFixed(1)} MB` : Math.round(x.value * 1000) / 1000])) };
   },
 
+  async save_click(a) {
+    const t = await resolveTab(a.tabId);
+    const timeout = Math.min(Math.max(a.timeoutMs || 30000, 2000), 180000);
+    const run = (func, args = []) => chrome.scripting.executeScript({ target: { tabId: t.id, ...(a.frameId ? { frameIds: [a.frameId] } : {}) }, world: 'MAIN', func, args }).then(r => r && r[0] && r[0].result);
+    await run(abSaveHook, [timeout]);
+    const origin = (() => { try { return new URL(t.url).origin; } catch { return ''; } })();
+    let dl = null;
+    const onCreated = (d) => {   // a real browser download from this site: stop it before any Save dialog, fetch it ourselves
+      const u = d.finalUrl || d.url || '';
+      if (dl || d.byExtensionId || !(u.startsWith('blob:' + origin) || u.startsWith(origin) || (d.referrer || '').startsWith(origin) || u.startsWith('data:'))) return;
+      dl = d; chrome.downloads.cancel(d.id).catch(() => {}); chrome.downloads.erase({ id: d.id }).catch(() => {});
+    };
+    chrome.downloads.onCreated.addListener(onCreated);
+    try {
+      await HANDLERS.click({ tabId: t.id, frameId: a.frameId, ref: a.ref, selector: a.selector, label: a.label, human: a.human });
+      const end = Date.now() + timeout;
+      while (Date.now() < end) {
+        const s = await run(() => window.__abSaved).catch(() => null);
+        if (s && s.error) throw new Error(s.error);
+        if (s && s.b64 != null) return { __saved: true, name: s.name, data: s.b64, size: s.size, how: s.how };
+        if (s && s.url) return { __saved: true, url: s.url, name: s.name, how: s.how };
+        if (dl) {
+          const u = dl.finalUrl || dl.url, name = (dl.filename || '').split(/[\\/]/).pop() || '';
+          if (/^(blob|data):/.test(u)) {
+            const b = await run(async (href) => { const bl = await (await fetch(href)).blob(); const x = new Uint8Array(await bl.arrayBuffer()); let s = ''; for (let i = 0; i < x.length; i += 0x8000) s += String.fromCharCode.apply(null, x.subarray(i, i + 0x8000)); return { b64: btoa(s), size: bl.size }; }, [u]).catch(e => ({ err: String(e) }));
+            if (!b || b.err) throw new Error(`the page started a download of ${u.slice(0, 60)} but it could not be read back (${b && b.err})`);
+            return { __saved: true, name, data: b.b64, size: b.size, how: 'download' };
+          }
+          return { __saved: true, url: u, name, how: 'download' };
+        }
+        await sleep(300);
+      }
+      throw new Error(`clicked, but the page produced no file within ${Math.round(timeout / 1000)}s (maybe the click opened a menu or a new page: read it, then save_click the real button)`);
+    } finally {
+      chrome.downloads.onCreated.removeListener(onCreated);
+      await run(() => { window.__abArmed = 0; }).catch(() => {});
+    }
+  },
   // ----- downloads -----
   async download({ tabId, url, filename, wait = true }) {
     const t = await resolveTab(tabId);
