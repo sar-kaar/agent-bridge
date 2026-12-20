@@ -31,10 +31,11 @@ async function render() {
   $('ntools').textContent = st.tools.length; $('tools').textContent = st.tools.join(' · ');
   $('log').replaceChildren(...st.log.map(e => el('div', { class: e.ok ? '' : 'err' }, `${e.t}  ${e.text}`)));
   if (document.activeElement?.id !== 'label') { $('label').value = st.settings.label; }
-  $('approvalMode').value = st.settings.approvalMode; $('allowAll').checked = st.settings.allowAllTabs;
+  $('approvalMode').value = st.settings.approvalMode; $('allowAll').checked = st.settings.allowAllTabs; $('autopilot').checked = !!st.settings.autopilot;
 }
 $('stop').onclick = () => ctl(st?.stopped ? 'resume' : 'stop');
 $('share').onclick = () => ctl(st.activeShared ? 'unshare' : 'share', { tabId: st.activeId });
+$('autopilot').onchange = () => ctl('settings', { values: { autopilot: $('autopilot').checked } });
 $('approvalMode').onchange = () => ctl('settings', { values: { approvalMode: $('approvalMode').value } });
 $('allowAll').onchange = () => ctl('settings', { values: { allowAllTabs: $('allowAll').checked } });
 $('label').onchange = () => ctl('settings', { values: { label: $('label').value.trim() } });

@@ -1,5 +1,9 @@
 [Unit]
-Description=Agent Bridge hub (on demand; exits after 10 min with no browser or agent connected)
+Description=Agent Bridge hub (on demand; exits after 6h idle with no browser or agent connected)
 
 [Service]
+# Idle timeout before the socket-activated hub exits. Raised from 10 min to 6h so the hub does not
+# cycle during long multi-agent sessions (each cycle caused a transient ECONNREFUSED for agents).
+# Override with: systemctl --user edit agent-bridge.service
+Environment=AGENT_BRIDGE_IDLE_MS=21600000
 ExecStart=@NODE@ @KIT@/hub.mjs

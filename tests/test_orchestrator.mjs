@@ -40,7 +40,8 @@ echo '{"type":"run_result","text":"The answer is 42."}'`);
 sh('clixad', `echo "Sorry, clixad is down due to high demand. Try again later."; exit 0`);
 
 const O = await import('../lib/orchestrator.mjs');
-const run = async (name, fn) => { try { await fn(); console.log('PASS', name); } catch (e) { console.log('FAIL', name, '\n', e); process.exitCode = 1; } };
+const HEALTH = path.join(T, 'agent-health.json');
+const run = async (name, fn) => { fs.rmSync(HEALTH, { force: true }); try { await fn(); console.log('PASS', name); } catch (e) { console.log('FAIL', name, '\n', e); process.exitCode = 1; } };
 const proj = () => { const d = fs.mkdtempSync(path.join(T, 'proj-')); fs.writeFileSync(path.join(d, 'script.py'), "print('orig')\n"); fs.writeFileSync(path.join(d, 'SESSION-HANDOFF.md'), 'secret notes'); fs.writeFileSync(path.join(d, '.env'), 'KEY=1'); return d; };
 const jobId = (s) => s.match(/job (\d+)/)[1];
 
@@ -82,6 +83,19 @@ await run('fallback disabled → reported as unavailable, not done', async () =>
   const r = await O.agentRun({ agent: 'opencode', task: 'DOWN please', cwd: proj(), fallback: false, wait: 20 });
   assert.match(r, /failed \(exit 0\) — backend unavailable: Error: Free usage limit reached/);
   assert.doesNotMatch(r, /Follow up/);
+});
+
+await run('health memory: a backend that reported down is skipped up front on the next job, and fallback avoids it', async () => {
+  const r1 = await O.agentRun({ agent: 'opencode', task: 'DOWN please', cwd: proj(), fallback: false, wait: 20 });
+  assert.match(r1, /Free usage limit reached/);
+  assert.match(fs.readFileSync(HEALTH, 'utf8'), /opencode/);
+  const r2 = await O.agentRun({ agent: 'opencode', task: 'edit', cwd: proj(), fallback: ['cline'], wait: 20 });
+  assert.match(r2, /skipped opencode: its backend reported .*Free usage limit reached.* → using cline/);
+  assert.match(r2, /\[cline\] done/);
+  const r3 = await O.agentRun({ agent: 'opencode', task: 'edit', cwd: proj(), fallback: false, noSkip: true, wait: 20 });
+  assert.match(r3, /\[opencode\] done/);   // forced run succeeds → mark cleared
+  assert.doesNotMatch(fs.readFileSync(HEALTH, 'utf8'), /opencode/);
+  assert.match(await O.agentsList(), /kilocode: .*same binary/);
 });
 
 await run('cline JSON becomes readable text; session found by pid', async () => {

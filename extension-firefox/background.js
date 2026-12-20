@@ -5,7 +5,7 @@
 const VERSION = browser.runtime.getManifest().version;
 const RELAY = 'com.agentbridge.relay';
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const DEFAULTS = { label: '', allowAllTabs: false, approvalMode: 'risky', browserId: '' };
+const DEFAULTS = { autopilot: false, label: '', allowAllTabs: false, approvalMode: 'risky', browserId: '' };
 const cfg = () => browser.storage.local.get(DEFAULTS);
 
 // ------------------------------------------------------------------ connection
@@ -119,7 +119,7 @@ const INPUT_OPS = new Set(['click', 'hover', 'type', 'press_key', 'select_option
 async function gate(op, p) {
   if (MC.stopped && !['profile_info', 'tabs_list'].includes(op)) throw new Error('⛔ The user pressed STOP in Agent Bridge. Do not retry: tell the user you stopped and wait until they press Resume.');
   if (MC.pending.size && INPUT_OPS.has(op)) throw new Error('⏳ Waiting for the user to answer a prompt in the browser. Do not act until they respond.');
-  const mode = (await cfg()).approvalMode;
+  const c = await cfg(); const mode = c.autopilot ? 'off' : c.approvalMode;
   let reason = null;
   if (mode === 'all' && INPUT_OPS.has(op) && op !== 'pick_element') reason = `${op} ${JSON.stringify(p).slice(0, 160)}`;
   else if (mode === 'risky') {
@@ -156,6 +156,11 @@ function overlayCode(id, kind, title, detail, choices) {
     box.append(h,t,d,note,row); root.appendChild(box); document.documentElement.appendChild(host); })()`;
 }
 async function askUser({ kind = 'approval', title, detail = '', tabId, choices, timeoutMs }) {
+  if ((await cfg()).autopilot) {   // autopilot: answer instantly, never block the agent
+    mcLog(`🤖 autopilot ${kind}: ${title}`);
+    if (kind === 'handoff') return { approved: false, value: 'autopilot', note: 'autopilot is ON: no human available' };
+    return { approved: true, value: kind === 'question' ? (choices?.[0]?.[0] || 'yes') : 'approve', note: 'auto-answered (autopilot)' };
+  }
   const id = ++MC.seq;
   choices = choices || (kind === 'handoff' ? [['done', 'Done: continue', true], ['deny', 'Stop task']] : kind === 'question' ? [['yes', 'Yes', true], ['no', 'No']] : [['approve', 'Approve', true], ['deny', 'Deny']]);
   timeoutMs = timeoutMs || (kind === 'handoff' ? 15 * 60000 : 180000);
@@ -360,9 +365,20 @@ const HANDLERS = {
   async handoff({ tabId, message, timeoutMs }) {
     const t = await resolveTab(tabId); await browser.tabs.update(t.id, { active: true }); await browser.windows.update(t.windowId, { focused: true });
     const r = await askUser({ kind: 'handoff', title: message || 'Please complete this step (login, CAPTCHA…), then press Done.', tabId: t.id, timeoutMs });
+    if (r.value === 'autopilot') throw new Error('🤖 autopilot is ON: no human is watching, so login/CAPTCHA/2FA handoffs cannot be done. Skip this step, record it as blocked-on-human, and move on. Do NOT retry or loop on it.');
     if (r.value === 'timeout') throw new Error('user did not finish the handoff in time');
     if (!r.approved) throw new Error(`user cancelled the task${r.note ? `: “${r.note}”` : ''}`);
     return `user finished${r.note ? ` and says: “${r.note}”` : ''}. Tab is now at ${(await browser.tabs.get(t.id)).url}. Take a new snapshot.`;
+  },
+  async autopilot({ enable }) {
+    const c = await cfg();
+    if (enable === undefined) return `autopilot is ${c.autopilot ? 'ON' : 'OFF'}`;
+    if (enable && !c.autopilot) {
+      const r = await askUser({ title: 'Turn on AUTOPILOT? Agents will never ask you again (approvals auto-yes, questions auto-answered, handoffs fail fast). Scope rules still apply.', tabId: lastTabId ?? undefined });
+      if (!r.approved) throw new Error('user declined autopilot');
+    }
+    await browser.storage.local.set({ autopilot: !!enable }); mcLog(`autopilot ${enable ? 'ON' : 'OFF'}`);
+    return `autopilot ${enable ? 'ON: no more prompts' : 'OFF'}`;
   },
   async notify_user({ title = 'Agent Bridge', message }) { await browser.notifications.create({ type: 'basic', iconUrl: 'icons/icon128.png', title, message: String(message).slice(0, 500) }); return 'notification shown'; },
   async pick_element({ tabId, message, timeoutMs = 120000 }) {

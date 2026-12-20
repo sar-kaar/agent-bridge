@@ -8,7 +8,7 @@
 // =====================================================================
 const MC = { stopped: false, log: [], pending: new Map(), seq: 0, picks: new Map(), events: [], eventWaiters: new Set(),
   watches: new Map(), rec: null, videos: new Map(), initScripts: new Map() };
-const SETTINGS_DEFAULTS = { approvalMode: 'risky', allowHistory: false, scope: null, notifyApprovals: true };
+const SETTINGS_DEFAULTS = { autopilot: false, approvalMode: 'risky', allowHistory: false, scope: null, notifyApprovals: true };
 const settings = () => chrome.storage.local.get(SETTINGS_DEFAULTS);
 const RISKY_RE = /\b(submit|pay|payment|pay now|buy|purchase|order|place order|checkout|check out|send|delete|remove|destroy|erase|wipe|confirm|transfer|withdraw|deposit|post|publish|tweet|share|sign ?up|register|subscribe|unsubscribe|close account|deactivate|apply now|accept|agree|authori[sz]e|allow|grant|install|donate|book now|reserve|invite|merge|deploy|revoke|reset)\b/i;
 const INPUT_OPS = new Set(['click', 'save_click', 'click_xy', 'hover', 'mouse', 'drag', 'type', 'keyboard_type', 'press_key', 'select_option', 'set_checked', 'focus', 'fill_form', 'file_upload',
@@ -45,7 +45,7 @@ async function assertScope(url) {
 
 // ----- risk assessment -----
 async function riskReason(op, p, st) {
-  if (st.approvalMode === 'off') return null;   // "Ask me before: nothing" means nothing — the user opted out of every prompt
+  if (st.autopilot || st.approvalMode === 'off') return null;   // autopilot: never prompt   // "Ask me before: nothing" means nothing — the user opted out of every prompt
   if (ALWAYS_ASK[op]) return ALWAYS_ASK[op];
   if (op === 'cdp_raw') return /\.(get|describe|query|search|resolve|enable|disable|request)[A-Z]?/.test(p.method || '') && !/^Input\./.test(p.method || '') ? null : `run raw DevTools command ${p.method}`;
   if (st.approvalMode === 'all') return INPUT_OPS.has(op) && op !== 'pick_element' ? `${op} ${summarize(p).slice(0, 160)}` : null;
@@ -102,6 +102,12 @@ function mcOverlay(id, kind, title, detail, choices) {
 function mcOverlayRemove(id) { document.getElementById('__agent_mc_' + id)?.remove(); }
 
 async function askUser({ kind = 'approval', title, detail = '', tabId, timeoutMs, choices }) {
+  if ((await settings()).autopilot) {             // autopilot: answer instantly, never block the agent
+    mcLog({ kind: 'answer', text: `🤖 autopilot ${kind}: ${title}` });
+    if (kind === 'handoff') return { approved: false, value: 'autopilot', note: 'autopilot is ON: no human available' };
+    const first = choices?.[0]?.[0];
+    return { approved: true, value: kind === 'question' ? (first || 'yes') : 'approve', note: 'auto-answered (autopilot)' };
+  }
   const id = ++MC.seq;
   choices = choices || (kind === 'handoff' ? [['done', 'Done — continue', true], ['deny', 'Stop task']] : kind === 'question' ? [['yes', 'Yes', true], ['no', 'No']] : [['approve', 'Approve', true], ['deny', 'Deny']]);
   timeoutMs = timeoutMs || (kind === 'handoff' ? 15 * 60000 : 180000);
@@ -348,6 +354,7 @@ Object.assign(HANDLERS, {
     const t = await resolveTab(tabId);
     await chrome.tabs.update(t.id, { active: true }); await chrome.windows.update(t.windowId, { focused: true });
     const r = await askUser({ kind: 'handoff', title: message || 'Please complete this step (login, CAPTCHA, 2FA…), then press Done.', tabId: t.id, timeoutMs });
+    if (r.value === 'autopilot') throw new Error('🤖 autopilot is ON: no human is watching, so login/CAPTCHA/2FA handoffs cannot be done. Skip this step, record it as blocked-on-human, and move on. Do NOT retry or loop on it.');
     if (r.value === 'timeout') throw new Error('user did not finish the handoff in time');
     if (!r.approved) throw new Error(`user cancelled the task${r.note ? `: “${r.note}”` : ''}`);
     const now = await chrome.tabs.get(t.id);
@@ -494,6 +501,16 @@ Object.assign(HANDLERS, {
 
   // ----- security kit -----
   async scope_set({ allow = [], deny = [] }) { const scope = allow.length || deny.length ? { allow, deny } : null; await chrome.storage.local.set({ scope }); mcLog({ kind: 'scope', text: `scope: ${JSON.stringify(scope)}` }); return scope ? `scope set: allow ${allow.join(', ') || '*'}; deny ${deny.join(', ') || '-'}` : 'scope cleared (no restriction)'; },
+  async autopilot({ enable }) {
+    const st = await settings();
+    if (enable === undefined) return `autopilot is ${st.autopilot ? 'ON' : 'OFF'}`;
+    if (enable && !st.autopilot) {
+      const r = await askUser({ kind: 'approval', title: 'Turn on AUTOPILOT? Agents will never ask you again (approvals auto-yes, questions auto-answered, handoffs fail fast). Scope rules still apply.', tabId: lastTabId ?? undefined });
+      if (!r.approved) throw new Error('user declined autopilot');
+    }
+    await chrome.storage.local.set({ autopilot: !!enable }); mcLog({ kind: 'control', text: `autopilot ${enable ? 'ON' : 'OFF'}` });
+    return `autopilot ${enable ? 'ON: no more prompts' : 'OFF'}`;
+  },
   async scope_get() { return (await settings()).scope || 'no scope set (all domains allowed)'; },
   async scope_check({ url }) { await assertScope(url); return 'in scope'; },
   async policy_check({ op, params = {} }) { return (await gate(op, params)) || 'allowed'; },
