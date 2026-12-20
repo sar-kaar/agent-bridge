@@ -239,6 +239,7 @@ Prompts appear in the page (only real user clicks count), in the side panel, and
 
 ### Desktop & orchestration (KDE)
 - **Real terminal** (`desktop` group): `terminal_open` launches a konsole running tmux; `terminal_run` types a command and returns its output as text; `terminal_read` re-reads it; `terminal_screenshot` captures the window as a PNG (for evidence/PoCs — reading output as text is the normal path); `terminal_type`, `terminal_close`, `terminal_list`.
+- **Orchestrator is its own MCP server** now: `node mcp.mjs --orchestrator` (registered as `orchestrator`) serves only agent_* + llm_* tools with "use by default" instructions; agent-bridge no longer lists them (set `AGENT_BRIDGE_KEEP_ORCH=1` to keep the old combined server).
 - **Delegate to other agents** (`orchestrator` group): `agent_run(agent, task, cwd)` hands a task to another installed agent — `opencode`, `kilo`/`kilocode`, `cline` (headless `run`), or `clixad` (read-only) — each on **its own model and credentials**. `agent_result` collects output, `agent_stop` ends a job, `agent_jobs`/`agents_list` enumerate. Workers run with `AGENT_BRIDGE_NO_ORCHESTRATOR=1` so they can't delegate further (one level deep). No credentials ever touch this repo — each agent reads its own.
 
 ### Built for agents (v0.5.4)

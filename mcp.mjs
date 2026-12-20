@@ -355,7 +355,21 @@ const NO_ORCH = process.env.AGENT_BRIDGE_NO_ORCHESTRATOR === '1';
 // browser_launch / browser_shutdown start separate Chromium instances; hidden unless AGENT_BRIDGE_ALLOW_LAUNCH=1,
 // so agents always use the user's own browsers that have the extension (Brave, Chrome, Tor Browser, Firefox…).
 const ALLOW_LAUNCH = process.env.AGENT_BRIDGE_ALLOW_LAUNCH === '1';
-const ACTIVE_TOOLS = TOOLS.filter(t => (!ENABLED || ENABLED.has(t[0])) && (ALLOW_LAUNCH || !['browser_launch', 'browser_shutdown'].includes(t[0])) && !(NO_ORCH && GROUPS.orchestrator.includes(t[0])));
+// Two servers from one file: `mcp.mjs` = agent-bridge (browser/terminal/security), `mcp.mjs --orchestrator` =
+// the independent "orchestrator" MCP (delegate to CLI agents + free LLM lanes). The orchestrator tools live only there,
+// with their own short instructions, so agents notice and use them instead of overlooking them among ~200 browser tools.
+const ROLE = process.argv.includes('--orchestrator') || process.env.AGENT_BRIDGE_ROLE === 'orchestrator' ? 'orchestrator' : 'bridge';
+const ORCH_SET = new Set([...GROUPS.orchestrator, 'llm_providers', 'llm_health', 'llm_complete', 'llm_fanout']);
+const KEEP_ORCH = process.env.AGENT_BRIDGE_KEEP_ORCH === '1';   // legacy: also expose them in agent-bridge
+const roleOk = (n) => ROLE === 'orchestrator' ? ORCH_SET.has(n) : (KEEP_ORCH || !ORCH_SET.has(n));
+const ACTIVE_TOOLS = TOOLS.filter(t => roleOk(t[0]) && (ROLE === 'orchestrator' || !ENABLED || ENABLED.has(t[0])) && (ALLOW_LAUNCH || !['browser_launch', 'browser_shutdown'].includes(t[0])) && !(NO_ORCH && ORCH_SET.has(t[0])));
+const ORCH_RULES = `Orchestrator: hand work to other local CLI agents (kilo, cline, opencode, kilocode, clixad) and to free LLM API lanes, so it runs on THEIR quota, not yours.
+
+USE IT BY DEFAULT (the user asked for this) for heavy, mechanical, repetitive or parallel work: bulk code/scripts, refactors, test writing, large reviews, summarising/classifying many items, second opinions. Do the small/sensitive steps yourself.
+- File work -> agent_run (agents_list shows what is installed; agent_result collects; agent_send for fixes to the same worker; pass check for code). Split big jobs over several live agents.
+- Non-file work -> llm_fanout (same prompt, every working free provider in parallel) or llm_complete (one prompt, auto fallback). Run llm_health first; never fan into dead lanes.
+- Cross-check verdicts with agent_run_all or llm_fanout; verify disagreements yourself. You stay accountable: review everything that comes back.
+PRIVACY: workers and LLM lanes are EXTERNAL, often free third-party models. Never send secrets, passwords, tokens, cookies, raw logs, PII or private file contents. Delegate generic work, then run the result on sensitive data yourself. Workers are isolated in a scratch folder with only the files you list.`;
 
 // ---------- dedicated agent browsers (Tor / agent-browser) ----------
 const KINDS = { tor: { port: 9224, label: 'Tor', flag: '--tor' }, agent: { port: 9222, label: 'Agent browser', flag: '' } };
@@ -961,7 +975,7 @@ if (process.argv[2] === 'update') {
   } catch (e) { console.log(e.message); }
   process.exit(0);
 }
-if (process.argv[2] === 'tools') { console.log(ACTIVE_TOOLS.map(t => t[0]).join('\n')); console.log(`(${ACTIVE_TOOLS.length} of ${TOOLS.length} tools; AGENT_BRIDGE_TOOLSETS=${WANT.join(',')})`); process.exit(0); }
+if (process.argv.includes('tools')) { console.log(ACTIVE_TOOLS.map(t => t[0]).join('\n')); console.log(`(${ACTIVE_TOOLS.length} of ${TOOLS.length} tools; AGENT_BRIDGE_TOOLSETS=${WANT.join(',')})`); process.exit(0); }
 
 // ---------- MCP stdio ----------
 // If the client goes away, stdout writes raise EPIPE. Exit cleanly instead of crashing with an unhandled
@@ -981,8 +995,8 @@ rl.on('line', async (line) => {
     if (m.method === 'initialize') return ok({
       protocolVersion: m.params?.protocolVersion || '2025-06-18',
       capabilities: { tools: {} },
-      serverInfo: { name: 'agent-bridge', version: '0.5.1' },
-      instructions: RULES,
+      serverInfo: { name: ROLE === 'orchestrator' ? 'orchestrator' : 'agent-bridge', version: '0.5.1' },
+      instructions: ROLE === 'orchestrator' ? ORCH_RULES : (KEEP_ORCH ? RULES : RULES.replace(/## Delegating to other agents[\s\S]*?(?=\n## |$)/, '## Delegation\n\nAgent/LLM delegation moved to the separate `orchestrator` MCP server (agent_run, llm_fanout, …).\n')),
     });
     if (m.method === 'ping') return ok({});
     if (m.method === 'tools/list') return ok({ tools: ACTIVE_TOOLS.map(([name, description, inputSchema]) => ({ name, description, inputSchema })) });

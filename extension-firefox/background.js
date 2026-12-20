@@ -370,6 +370,8 @@ const HANDLERS = {
     if (!r.approved) throw new Error(`user cancelled the task${r.note ? `: “${r.note}”` : ''}`);
     return `user finished${r.note ? ` and says: “${r.note}”` : ''}. Tab is now at ${(await browser.tabs.get(t.id)).url}. Take a new snapshot.`;
   },
+  async scope_all({ enable }) { return 'Firefox/Tor has no scope guard: every domain is always in scope here' + (enable === false ? ' (nothing to turn off)' : ''); },
+  async scope_get() { return 'Firefox/Tor has no scope guard: every domain is in scope'; },
   async autopilot({ enable }) {
     const c = await cfg();
     if (enable === undefined) return `autopilot is ${c.autopilot ? 'ON' : 'OFF'}`;
