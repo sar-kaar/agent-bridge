@@ -44,7 +44,7 @@ async function render() {
   // settings
   const st = state.settings;
   if (document.activeElement?.tagName !== 'TEXTAREA') {
-    $('approvalMode').value = st.approvalMode; $('notify').checked = st.notifyApprovals; $('autopilot').checked = !!st.autopilot; $('allowHistory').checked = st.allowHistory;
+    $('approvalMode').value = st.approvalMode; $('notify').checked = st.notifyApprovals; $('autopilot').checked = !!st.autopilot; $('scopeAll').checked = !!st.scopeAll; $('allowHistory').checked = st.allowHistory;
     $('allowAll').checked = state.allowAllTabs; $('allWarn').hidden = !state.allowAllTabs;
     $('scopeAllow').value = (st.scope?.allow || []).join('\n'); $('scopeDeny').value = (st.scope?.deny || []).join('\n');
   }
@@ -59,6 +59,7 @@ $('stop').onclick = () => ctl(state?.stopped ? 'resume' : 'stop');
 $('clearLog').onclick = () => ctl('clear-log');
 $('recStart').onclick = () => ctl('rec-start');
 $('recStop').onclick = () => ctl('rec-stop', { name: $('recName').value.trim() });
+$('scopeAll').onchange = () => ctl('settings', { values: { scopeAll: $('scopeAll').checked } });
 $('autopilot').onchange = () => ctl('settings', { values: { autopilot: $('autopilot').checked } });
 $('approvalMode').onchange = () => ctl('settings', { values: { approvalMode: $('approvalMode').value } });
 $('notify').onchange = () => ctl('settings', { values: { notifyApprovals: $('notify').checked } });

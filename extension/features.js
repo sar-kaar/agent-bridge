@@ -8,7 +8,7 @@
 // =====================================================================
 const MC = { stopped: false, log: [], pending: new Map(), seq: 0, picks: new Map(), events: [], eventWaiters: new Set(),
   watches: new Map(), rec: null, videos: new Map(), initScripts: new Map() };
-const SETTINGS_DEFAULTS = { autopilot: false, approvalMode: 'risky', allowHistory: false, scope: null, notifyApprovals: true };
+const SETTINGS_DEFAULTS = { scopeAll: false, autopilot: false, approvalMode: 'risky', allowHistory: false, scope: null, notifyApprovals: true };
 const settings = () => chrome.storage.local.get(SETTINGS_DEFAULTS);
 const RISKY_RE = /\b(submit|pay|payment|pay now|buy|purchase|order|place order|checkout|check out|send|delete|remove|destroy|erase|wipe|confirm|transfer|withdraw|deposit|post|publish|tweet|share|sign ?up|register|subscribe|unsubscribe|close account|deactivate|apply now|accept|agree|authori[sz]e|allow|grant|install|donate|book now|reserve|invite|merge|deploy|revoke|reset)\b/i;
 const INPUT_OPS = new Set(['click', 'save_click', 'click_xy', 'hover', 'mouse', 'drag', 'type', 'keyboard_type', 'press_key', 'select_option', 'set_checked', 'focus', 'fill_form', 'file_upload',
@@ -30,13 +30,16 @@ function badge() {
 }
 
 // ----- scope guard -----
+let SCOPE_ALL = false; chrome.storage.local.get({ scopeAll: false }).then(v => { SCOPE_ALL = !!v.scopeAll; });
+chrome.storage.onChanged.addListener((c) => { if (c.scopeAll) SCOPE_ALL = !!c.scopeAll.newValue; });
 function hostMatches(host, pat) { pat = pat.trim().toLowerCase(); host = host.toLowerCase(); if (pat.startsWith('*.')) { const b = pat.slice(2); return host === b || host.endsWith('.' + b); } return host === pat; }
-function inScope(url, scope) {
+function inScope(url, scope, all = SCOPE_ALL) {
+  if (all && !scope?.deny?.length) return true;
   if (!scope || (!scope.allow?.length && !scope.deny?.length)) return true;
   let u; try { u = new URL(url); } catch { return true; }
   if (!/^https?:$/.test(u.protocol)) return true;
   if ((scope.deny || []).some(p => hostMatches(u.hostname, p))) return false;
-  return !scope.allow?.length || scope.allow.some(p => hostMatches(u.hostname, p));
+  return all || !scope.allow?.length || scope.allow.some(p => p.trim() === '*' || hostMatches(u.hostname, p));
 }
 async function assertScope(url) {
   const { scope } = await settings();
@@ -102,7 +105,7 @@ function mcOverlay(id, kind, title, detail, choices) {
 function mcOverlayRemove(id) { document.getElementById('__agent_mc_' + id)?.remove(); }
 
 async function askUser({ kind = 'approval', title, detail = '', tabId, timeoutMs, choices }) {
-  if ((await settings()).autopilot) {             // autopilot: answer instantly, never block the agent
+  const _st = await settings(); if (_st.autopilot || _st.approvalMode === 'off') {   // autopilot or 'Ask me before: nothing': answer instantly, never block the agent
     mcLog({ kind: 'answer', text: `🤖 autopilot ${kind}: ${title}` });
     if (kind === 'handoff') return { approved: false, value: 'autopilot', note: 'autopilot is ON: no human available' };
     const first = choices?.[0]?.[0];
@@ -511,7 +514,12 @@ Object.assign(HANDLERS, {
     await chrome.storage.local.set({ autopilot: !!enable }); mcLog({ kind: 'control', text: `autopilot ${enable ? 'ON' : 'OFF'}` });
     return `autopilot ${enable ? 'ON: no more prompts' : 'OFF'}`;
   },
-  async scope_get() { return (await settings()).scope || 'no scope set (all domains allowed)'; },
+  async scope_get() { const st = await settings(); return st.scopeAll ? `scope-all is ON: every domain allowed${st.scope?.deny?.length ? ` except ${st.scope.deny.join(', ')}` : ''} (saved list kept: ${(st.scope?.allow || []).join(', ') || '—'})` : (st.scope || 'no scope set (all domains allowed)'); },
+  async scope_all({ enable }) {
+    if (enable === undefined) return `scope-all is ${(await settings()).scopeAll ? 'ON' : 'OFF'}`;
+    await chrome.storage.local.set({ scopeAll: !!enable }); SCOPE_ALL = !!enable; mcLog({ kind: 'scope', text: `scope-all ${enable ? 'ON (everything in scope)' : 'OFF'}` });
+    return `browser scope-all ${enable ? 'ON' : 'OFF'}`;
+  },
   async scope_check({ url }) { await assertScope(url); return 'in scope'; },
   async policy_check({ op, params = {} }) { return (await gate(op, params)) || 'allowed'; },
   async proxy_set({ host = '127.0.0.1', port = 8080, scheme = 'PROXY', onlyDomains = [], bypass = ['localhost', '127.0.0.1'] }) {

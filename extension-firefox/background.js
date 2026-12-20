@@ -156,7 +156,7 @@ function overlayCode(id, kind, title, detail, choices) {
     box.append(h,t,d,note,row); root.appendChild(box); document.documentElement.appendChild(host); })()`;
 }
 async function askUser({ kind = 'approval', title, detail = '', tabId, choices, timeoutMs }) {
-  if ((await cfg()).autopilot) {   // autopilot: answer instantly, never block the agent
+  const _c = await cfg(); if (_c.autopilot || _c.approvalMode === 'off') {   // autopilot or 'Ask me before: nothing': answer instantly, never block the agent
     mcLog(`🤖 autopilot ${kind}: ${title}`);
     if (kind === 'handoff') return { approved: false, value: 'autopilot', note: 'autopilot is ON: no human available' };
     return { approved: true, value: kind === 'question' ? (choices?.[0]?.[0] || 'yes') : 'approve', note: 'auto-answered (autopilot)' };

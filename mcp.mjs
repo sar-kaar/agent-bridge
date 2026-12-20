@@ -9,7 +9,7 @@ import readline from 'node:readline';
 import { execFileSync as execFileSyncTerm, spawn as spawnTerm } from 'node:child_process';
 import { ORCH_TOOLS } from './lib/orchestrator.mjs';
 import { ZERO_TOOLS } from './lib/zero.mjs';
-import { SEC_TOOLS, engagementStart, commandScopeCheck, logCommand } from './lib/security.mjs';
+import { SEC_TOOLS, engagementStart, commandScopeCheck, logCommand, setScopeAll, scopeAllOn } from './lib/security.mjs';
 import { SCAN_TOOLS } from './lib/scans.mjs';
 import { SOL_TOOLS } from './lib/solidity.mjs';
 import { LLM_TOOLS } from './lib/providers.mjs';
@@ -258,6 +258,7 @@ const TOOLS = [
   // ----- security kit -----
   ['scope_set', 'Set the allowed-domain scope for security testing (globs like *.example.com). Out-of-scope navigation and requests are then blocked. Asks the user.', S({ allow: Arr({ type: 'string' }, ''), deny: Arr({ type: 'string' }, '') })],
   ['scope_get', 'Show the current scope.', S({})],
+  ['scope_all', 'Everything-in-scope switch (direct wildcard *). ON: every host/URL/IP is in scope for the browser AND for engagement scope_check / terminal scans; deny lists still apply. Omit enable to read the state.', S({ enable: B('true = on, false = off, omit = status') })],
   ['replay_request', 'Burp-style repeater: re-send a captured request (by requestId) with exact headers and cookies from this computer, optionally modified. Returns status, headers, timing and body.', S({ ...tab, requestId: Str(''), url: Str(''), method: Str(''), headers: Obj('headers to set/override'), removeHeaders: Arr({ type: 'string' }, ''), body: Str('new body'), followRedirects: B('default false'), maxChars: N('') }, ['requestId'])],
   ['fuzz_request', 'Intruder-lite: take a captured request, put the marker (default FUZZ) in url/body/headers via the override fields, and send one request per payload. Returns status/length/time per payload. Asks the user first; respects scope.', S({ ...tab, requestId: Str(''), url: Str(''), method: Str(''), headers: Obj(''), body: Str(''), marker: Str('default FUZZ'), payloads: Arr({ type: 'string' }, ''), payloadFile: Str('one payload per line'), delayMs: N('default 500'), maxRequests: N('default 200'), matchRegex: Str('flag responses matching') }, ['requestId'])],
   ['har_export', 'Export captured traffic of the tab as a HAR file (open in Burp, DevTools, etc.).', S({ ...tab, savePath: Str(''), includeBodies: B(''), filter: Str('') })],
@@ -338,7 +339,7 @@ const GROUPS = {
   capture: ['save_pdf', 'save_mhtml', 'download', 'downloads_list', 'download_wait', 'video_start', 'video_stop', 'performance_metrics'],
   emulation: ['emulate', 'emulate_reset'],
   automation: ['record_start', 'record_stop', 'skills_list', 'skill_get', 'skill_save', 'skill_run', 'skill_delete', 'watch_add', 'watch_wait', 'watch_list', 'watch_remove'],
-  security: ['scope_set', 'scope_get', 'replay_request', 'fuzz_request', 'har_export', 'find_secrets', 'extract_endpoints', 'security_headers', 'sink_monitor', 'sink_findings', 'js_sources', 'proxy_set', 'proxy_clear', 'proxy_status'],
+  security: ['scope_set', 'scope_get', 'scope_all', 'replay_request', 'fuzz_request', 'har_export', 'find_secrets', 'extract_endpoints', 'security_headers', 'sink_monitor', 'sink_findings', 'js_sources', 'proxy_set', 'proxy_clear', 'proxy_status'],
   system: ['add_init_script', 'remove_init_script', 'inject_css', 'cdp_raw', 'clipboard_read', 'clipboard_write', 'history_search', 'bookmarks_search'],
   desktop: ['terminal_open', 'terminal_run', 'terminal_type', 'terminal_read', 'terminal_screenshot', 'terminal_close', 'terminal_list'],
   orchestrator: ['agents_list', 'agent_run', 'agent_result', 'agent_send', 'agent_run_all', 'agent_apply', 'agent_restore', 'agent_stop', 'agent_jobs'],
@@ -875,6 +876,11 @@ async function runToolPlus(name, args) {
       const allow = e ? e.scope.allow.filter(x => !x.includes('/') && !/^[\d.:]+$/.test(x)).map(x => x.replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '')) : [];
       await call('scope_set', e && allow.length ? { allow, deny: e.scope.deny } : {}, 30000); return r + (e && allow.length ? `\nbrowser scope set: ${allow.join(', ')}` : '\nbrowser scope cleared'); }
     catch (err) { return r + `\n(browser scope not updated: ${err.message})`; }
+  }
+  if (name === 'scope_all') {
+    if (args.enable !== undefined) setScopeAll(!!args.enable);
+    let b; try { await autoSelect(); b = await call('scope_all', args, 30000); } catch (e) { b = `browser not updated: ${e.message}`; }
+    return `terminal/engagement scope-all: ${scopeAllOn() ? 'ON (everything in scope, deny lists still apply)' : 'OFF'}\n${b}`;
   }
   if (SEC_TOOLS[name]) return SEC_TOOLS[name](args);
   if (SCAN_TOOLS[name]) return SCAN_TOOLS[name](args);

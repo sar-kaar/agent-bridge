@@ -67,7 +67,7 @@
       <select id="approvalMode">
         <option value="risky">risky actions (submit, pay, send, delete, POST…) — recommended</option>
         <option value="all">every action that changes something</option>
-        <option value="off">nothing — never ask (incl. clipboard, session export, proxy, scope)</option>
+        <option value="off">nothing — never ask, auto-approve everything (same as Autopilot)</option>
       </select>
     </label>
     <label class="chk"><input type="checkbox" id="autopilot"> 🤖 Autopilot — never ask me (approvals auto-yes, handoffs fail fast; scope still enforced)</label>
@@ -75,6 +75,7 @@
     <label class="chk"><input type="checkbox" id="allowAll"> Agents may control ALL tabs (not just the "Agent" group)</label>
     <div id="allWarn" class="warn" hidden>⚠ Agents can see every tab in this profile, including email and chats.</div>
     <label class="chk"><input type="checkbox" id="allowHistory"> Agents may search history &amp; bookmarks</label>
+    <label class="chk"><input type="checkbox" id="scopeAll"> 🌐 Everything in scope (wildcard *): ignore the allow list below; "Never touch" still applies</label>
     <label>Scope (security testing): allowed domains, one per line, *.example.com style. Empty = no limit.
       <textarea id="scopeAllow" style="height:52px"></textarea></label>
     <label>Never touch:
