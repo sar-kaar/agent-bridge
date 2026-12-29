@@ -8,7 +8,6 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { execFileSync as execFileSyncTerm, spawn as spawnTerm } from 'node:child_process';
 import { ORCH_TOOLS } from './lib/orchestrator.mjs';
-import { ZERO_TOOLS } from './lib/zero.mjs';
 import { SEC_TOOLS, engagementStart, commandScopeCheck, logCommand, setScopeAll, scopeAllOn } from './lib/security.mjs';
 import { SCAN_TOOLS } from './lib/scans.mjs';
 import { SOL_TOOLS } from './lib/solidity.mjs';
@@ -314,8 +313,6 @@ const TOOLS = [
   ['agent_restore', 'Undo what a job did to the real folder: put back the previous versions of files it overwrote (or changed, for isolate:false jobs) and move files it created out to the job folder. Files changed again since are left alone. Undo follow-ups newest first.', S({ id: Str('job id') }, ['id'])],
   ['agent_stop', 'Stop a delegated agent job or group (omit id to stop all).', S({ id: Str('job or group id; omit for all') })],
   ['agent_jobs', 'List the delegated agent jobs and groups in this session and their status.', S({})],
-  // INFIX ZERO: the user's sealed, offline, self-evolving bug-hunting model (isolated Docker container,
-  // no network egress, reachable only via its one loopback port). It ADVISES; the calling agent acts.
   // security toolkit: playbooks for every phase (red, blue, bounty, pentest), local tooling, engagements, findings
   ['sec_playbooks', 'Search the security playbook library (methodologies and checklists): recon/OSINT, web vuln hunting (IDOR, SSRF, XSS, SQLi, OAuth, JWT…), identity/AD/cloud, mobile, red team, BLUE TEAM (log triage, incident response, detection engineering, threat hunting, hardening, malware triage), triage and reporting. Use it at the start of a task and whenever you switch phase or vuln class, then read the playbook with sec_playbook.', S({ query: Str('keywords, e.g. "ssrf cloud metadata", "incident response linux", "oauth redirect"'), category: Str('methodology | recon | web | identity | cloud-infra | mobile | web3 | blueteam | reporting | toolkit') })],
   ['sec_playbook', 'Read one playbook (SKILL.md, or another file in it such as payload lists) by name from sec_playbooks. Follow it.', S({ name: Str('playbook name, e.g. hunt-ssrf, pentest-methodology, blue-incident-response'), file: Str('optional file inside the playbook (default SKILL.md)'), maxChars: N('default 40000') }, ['name'])],
@@ -331,8 +328,6 @@ const TOOLS = [
   ['sol_run', 'Start a local, free, deterministic Solidity analyser as a background job in a smart-contract project (Hardhat/Foundry): tool "slither" = static analysis, ~90 detectors (every result is a lead to verify, many are false positives); "echidna" = property fuzzer for a harness contract you wrote (contract = its name); "mutate" = slither-mutate: plants bugs in target one at a time and lists the ones the test suite did NOT catch, i.e. where the tests are blind (it edits target in place while running, so use a throwaway copy); "semgrep" = pattern rules (default Decurity smart-contract rules; config = another rules path), metrics off. Local only: never point these at a live network. Returns a job id; read it with sol_result.', S({ tool: Str('slither | echidna | mutate | semgrep', ['slither', 'echidna', 'mutate', 'semgrep']), cwd: Str('the project folder'), target: Str('slither/echidna: path to analyse (default "."); mutate: the .sol file or folder to mutate (required)'), contract: Str('echidna: harness contract name'), config: Str('echidna: config yaml path; semgrep: rules file/folder (default Decurity solidity rules)'), testMode: Str('echidna: property | assertion | optimization | overflow | exploration'), testLimit: N('echidna: transactions to try (default 50000)'), testCmd: Str('mutate: command that runs the tests (default "npx hardhat test")'), perMutantTimeout: N('mutate: seconds per test run (default 180)'), filterPaths: Str('slither: regex of paths to skip (default node_modules|test|scripts|lib/forge-std)'), includeInformational: B('slither: also report informational/optimization results'), extraArgs: Arr({ type: 'string' }, 'extra command-line arguments, one per element'), timeoutSec: N('kill after this many seconds (default 3600, max 21600)') }, ['tool', 'cwd'])],
   ['sol_result', 'Status and output of a sol_run job (slither and semgrep results are summarised by severity). Without id: list recent jobs.', S({ id: Str('job id from sol_run'), lines: N('log lines to return (default 60)'), all: B('semgrep: also show INFO results (mostly gas tips)') })],
   ['sol_stop', 'Stop a running sol_run job.', S({ id: Str('job id') }, ['id'])],
-  ['zero_status', 'Discover the INFIX ZERO model: is it running and does it have a trained brain yet. Call this before zero_ask. ZERO is a local, fully-offline, self-improving assistant specialised for authorized bug-bounty/zero-day hunting; it runs in a hard-isolated container and only gives advice (findings, techniques, triage, report drafts) — it never touches a target itself.', S({})],
-  ['zero_ask', 'Ask INFIX ZERO to analyse code / an HTTP exchange / a target description and return likely vulnerabilities (with file:line + a trigger input), the right technique, triage, or a report draft. Offline and private: unlike the agent_run workers, ZERO runs locally on the user\'s own model and sees no external service — but it still only ASSISTS, and only for AUTHORIZED, in-scope programs. You must pass scopeOk:true to assert the target is in scope. Review its output; it proposes, you (and the user) dispose.', S({ task: Str('what you want: e.g. "find vulns in this handler", "best technique for this login flow", "draft a Bugcrowd report for this IDOR"'), context: Str('the code / HTTP request+response / target details to analyse'), scopeOk: B('must be true: you assert the target is an in-scope asset of an authorized program'), maxTokens: N('cap the answer length, 16-4096 (default 1024)'), timeout: N('max seconds to wait (default 120)') }, ['task', 'scopeOk'])],
   // llm providers: route a prompt across many free API keys with automatic fallback on rate-limit/quota
   ['llm_providers', 'List the configured LLM API providers (groq, cerebras, openrouter, cohere, …): their models tagged by strength (fast/coding/reasoning/long/vision/uncensored), free rate limits, estimated daily caps, how often they refuse offensive-security content, and TODAY\'s usage + whether each is currently blocked (over cap / cooling down / auth-dead). Use this to see what capacity is left before delegating LLM work.', S({})],
   ['llm_health', 'Live-test LLM providers with a REAL one-line chat call through the same router as llm_complete (a provider that only lists its models is NOT counted as working). Returns how many work, which, and why each other one fails (no key / 402 needs balance / 401 bad key / 429 / retired model). Paid providers are skipped unless named. mode:"list" = old cheap /models check only.', S({ provider: Str('one provider name; omit to check all'), mode: Str('chat (default) | list', ['chat', 'list']) })],
@@ -359,7 +354,6 @@ const GROUPS = {
   system: ['add_init_script', 'remove_init_script', 'inject_css', 'cdp_raw', 'clipboard_read', 'clipboard_write', 'history_search', 'bookmarks_search'],
   desktop: ['terminal_open', 'terminal_run', 'terminal_type', 'terminal_read', 'terminal_screenshot', 'terminal_close', 'terminal_list'],
   orchestrator: ['agents_list', 'agent_run', 'agent_result', 'agent_send', 'agent_run_all', 'agent_apply', 'agent_restore', 'agent_stop', 'agent_jobs'],
-  zero: ['zero_status', 'zero_ask'],
   solidity: ['sol_run', 'sol_result', 'sol_stop'],
   secops: ['sec_playbooks', 'sec_playbook', 'sec_toolkit', 'engagement_start', 'engagement_status', 'scope_check', 'finding_add', 'findings_list', 'engagement_report', 'ioc_extract', 'sec_scan'],
   intel: ['llm_providers', 'llm_health', 'llm_complete', 'llm_fanout', 'intel_lookup'],
@@ -978,7 +972,6 @@ async function runToolPlus(name, args) {
   }
   if (SEC_TOOLS[name]) return SEC_TOOLS[name](args);
   if (SCAN_TOOLS[name]) return SCAN_TOOLS[name](args);
-  if (ZERO_TOOLS[name]) return ZERO_TOOLS[name](args);
   if (SOL_TOOLS[name]) return SOL_TOOLS[name](args);
   if (SUPER_TOOLS[name]) return JSON.stringify(await SUPER_TOOLS[name](args), null, 1);
   if (name === 'usage_report') return JSON.stringify(usageReport(args), null, 1);
