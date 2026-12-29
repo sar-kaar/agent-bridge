@@ -5,7 +5,7 @@ file is backed up as <file>.bak.<timestamp>. Unchanged files are not touched.
 Also writes the "orchestrator first" rule (ORCHESTRATOR_RULE.md) into each agent's global instruction file, between
 markers, so agents delegate without being asked. Edit the rule there and re-run this script.
 
-usage: register-agents.py [--with-browser] [--with-tor] [--dry-run] [--no-rules] [--servers=orchestrator] [--only claude,cursor,...]
+usage: register-agents.py [--with-browser] [--with-tor] [--dry-run] [--no-rules] [--no-hooks] [--no-lazy] [--servers=orchestrator] [--only claude,cursor,...]
 """
 import json, os, re, shutil, subprocess, sys, time
 
@@ -18,7 +18,9 @@ ONLY = next((a.split("=", 1)[1] if "=" in a else args[args.index(a) + 1] for a i
 ONLY = set(ONLY.split(",")) if ONLY else None
 TS = time.strftime("%Y%m%d%H%M%S")
 
-SERVERS = {"agent-bridge": [NODE, f"{ROOT}/mcp.mjs"], "orchestrator": [NODE, f"{ROOT}/mcp.mjs", "--orchestrator"]}
+# lazy.py is a small starter: the real node server runs only once a tool is called (--no-lazy: start it directly)
+START = [NODE, f"{ROOT}/mcp.mjs"] if "--no-lazy" in args else [f"{ROOT}/lazy.py", NODE]
+SERVERS = {"agent-bridge": START, "orchestrator": [*START, "--orchestrator"]}
 if "--with-browser" in args:
     SERVERS["playwright"] = [f"{ROOT}/agent-browser/agent-browser-mcp", "playwright"]
     SERVERS["chrome-devtools"] = [f"{ROOT}/agent-browser/agent-browser-mcp", "devtools"]
@@ -65,7 +67,13 @@ def json_client(client, path, key, entry):
     before = json.dumps(d, sort_keys=True)
     for name, cmd in SERVERS.items():
         old = d[key].get(name)
-        if old and ROOT in json.dumps(old) and ("--orchestrator" in json.dumps(old)) == (name == "orchestrator"): continue   # already right: keep the user's own options
+        if old and ROOT in json.dumps(old) and ("--orchestrator" in json.dumps(old)) == (name == "orchestrator"):   # ours already: only the start command may change, the user's own options stay
+            new = entry(client, name, cmd)
+            at = old["transport"] if isinstance(old.get("transport"), dict) else old      # Cline nests it
+            if at is not old: [old.pop(k, None) for k in ("command", "args") if k in at]
+            for k in ("command", "args"):
+                if k in new: at[k] = new[k]
+            continue
         d[key][name] = entry(client, name, cmd)
     if json.dumps(d, sort_keys=True) != before: backup_write(path, json.dumps(d, indent=2) + "\n")
     return True
@@ -99,7 +107,10 @@ def codex():
         block = f'[mcp_servers.{name}]\ncommand = {json.dumps(cmd[0])}\nargs = {json.dumps(cmd[1:])}\nstartup_timeout_sec = 30\n'
         pat = re.compile(rf"^\[mcp_servers\.{re.escape(name)}\]\n(?:(?!\[).*\n?)*", re.M)
         m = pat.search(txt)
-        if m and f'args = {json.dumps(cmd[1:])}' in m.group(0): continue
+        if m and ROOT in m.group(0):                          # ours already: change the start command, keep approvals and options
+            part = re.sub(r"^command = .*$", lambda _: f"command = {json.dumps(cmd[0])}", m.group(0), flags=re.M)
+            part = re.sub(r"^args = .*$", lambda _: f"args = {json.dumps(cmd[1:])}", part, flags=re.M)
+            txt = txt[:m.start()] + part + txt[m.end():]; continue
         txt = pat.sub(lambda _: block, txt) if m else txt.rstrip() + "\n\n" + block
     if not os.path.exists(path) or open(path).read() != txt: backup_write(path, txt)
     return True
@@ -120,24 +131,54 @@ CLIENTS["claude"] = claude_code
 RULE_FILES = {
     "claude": f"{H}/.claude/CLAUDE.md", "codex": f"{H}/.codex/AGENTS.md", "opencode": f"{H}/.config/opencode/AGENTS.md",
     "kilo": f"{H}/.config/kilo/AGENTS.md", "gemini": f"{H}/.gemini/GEMINI.md", "qwen": f"{H}/.qwen/QWEN.md",
-    "cline": f"{H}/.cline/rules/orchestrator.md",
-}
+    "cline": f"{H}/.cline/rules/orchestrator.md", "freebuff": f"{H}/.AGENTS.md",
+    "vscode": f"{H}/.copilot/instructions/orchestrator.instructions.md",   # read by VS Code chat and Copilot CLI
+}   # antigravity reads gemini's GEMINI.md; cursor gets the rule from its sessionStart hook; claude-desktop only has the server's own instructions
+RULE_HEAD = {"vscode": "---\napplyTo: '**'\n---\n"}
 BEGIN, END = "<!-- orchestrator-rule:begin (managed by agent-bridge/scripts/register-agents.py) -->", "<!-- orchestrator-rule:end -->"
 def install_rule(client):
     path = RULE_FILES.get(client)
     if not path or "--no-rules" in args: return
-    txt = open(path).read() if os.path.exists(path) else ""
+    txt = open(path).read() if os.path.exists(path) else RULE_HEAD.get(client, "")
     if client == "claude" and "Orchestrator MCP" in txt: return   # the user's own CLAUDE.md already has a fuller version
     block = f"{BEGIN}\n{open(f'{ROOT}/ORCHESTRATOR_RULE.md').read().strip()}\n{END}"
     pat = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END), re.S)
     new = pat.sub(lambda _: block, txt) if pat.search(txt) else (txt.rstrip() + "\n\n" + block + "\n").lstrip()
     if new != txt: backup_write(path, new); print(f"  rule -> {path}")
 
+# ---------- a reminder hook where the agent supports hooks (other hooks in the same file are kept) ----------
+HOOK = f"{ROOT}/integrations/orchestrator-hook"
+def install_hook(client):
+    if "--no-hooks" in args: return
+    cmd = f"{HOOK}/nudge.py {client}"
+    if client in ("opencode", "kilo"):
+        path, new = f"{H}/.config/{client}/plugin/orchestrator-nudge.js", open(f"{HOOK}/orchestrator-nudge.js").read()
+        if (open(path).read() if os.path.exists(path) else "") != new: backup_write(path, new); print(f"  hook -> {path}")
+        return
+    group = lambda t: {"hooks": [{"type": "command", "command": cmd, "timeout": t}]}
+    path, events = {
+        "codex": (f"{H}/.codex/hooks.json", {"UserPromptSubmit": group(5), "PostToolUse": group(5)}),
+        "qwen": (f"{H}/.qwen/settings.json", {"UserPromptSubmit": group(5), "PostToolUse": group(5)}),
+        "gemini": (f"{H}/.gemini/settings.json", {"BeforeAgent": group(5000), "AfterTool": {"matcher": "*", **group(5000)}}),   # milliseconds
+        "cursor": (f"{H}/.cursor/hooks.json", {e: {"command": cmd, "timeout": 5} for e in ("sessionStart", "beforeSubmitPrompt", "postToolUse")}),
+        "antigravity": (f"{H}/.gemini/config/hooks.json", None),
+    }.get(client, (None, None))
+    if not path: return
+    d = load_json(path); before = json.dumps(d)
+    if client == "antigravity":
+        d["orchestrator-nudge"] = {"PreInvocation": [{"type": "command", "command": cmd, "timeout": 5}], "PostToolUse": [{"matcher": "*", **group(5)}]}
+    else:
+        if client == "cursor": d.setdefault("version", 1)
+        for event, entry in events.items():
+            have = d.setdefault("hooks", {}).setdefault(event, [])
+            have[:] = [h for h in have if "orchestrator-hook/nudge.py" not in json.dumps(h)] + [entry]
+    if json.dumps(d) != before: backup_write(path, json.dumps(d, indent=2, ensure_ascii=False) + "\n"); print(f"  hook -> {path}")
+
 done = []
 for name, fn in CLIENTS.items():
     if ONLY and name not in ONLY: continue
     try:
-        if fn(): done.append(name); print(f"✔ {name}"); install_rule(name)
+        if fn(): done.append(name); print(f"✔ {name}"); install_rule(name); install_hook(name)
         else: print(f"· {name}: not installed, skipped")
     except Exception as e: print(f"✗ {name}: {e}")
 print(f"\nRegistered {', '.join(SERVERS)} in: {', '.join(done) or 'nothing'}. Restart those agents to load the tools.")

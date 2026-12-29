@@ -20,6 +20,8 @@ Tor browser (Chromium over Tor, on demand :9224)    ─┘        │ WebSocket 
 | `extension-firefox/` | MV2 add-on for Firefox / Tor Browser (shares `page.js`), talks to `native-relay.mjs` over native messaging |
 | `extension/` | MV3 extension: `background.js` (engine), `features.js` (mission control, approvals, security kit), `page.js` (in-page engine), `panel.*` (side panel), `recorder.js` |
 | `hub.mjs` | local WebSocket relay between agents and browsers; also serves the signed CRX for policy installs |
+| `lazy.py` | what agents start: answers the tool list itself (~5 MB), runs `mcp.mjs` on the first tool call, stops an idle orchestrator after 10 min (`AGENT_BRIDGE_IDLE_S`) |
+| `integrations/orchestrator-hook/` | delegate reminder for Codex, Gemini, Qwen, Cursor, Antigravity, OpenCode, Kilo |
 | `mcp.mjs` | the MCP server agents run (tool definitions, toolsets, repeater/fuzzer, HAR, video, sessions) |
 | `agent-bridge` | CLI: `status · pair · build · update · unpacked · token · logs · restart` |
 | `agent-browser/` | on-demand Chromium (normal + Tor) behind systemd sockets, plus the Playwright/DevTools MCP wrapper |
