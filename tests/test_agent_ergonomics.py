@@ -18,7 +18,7 @@ with session("apply.html") as (tool, T, page, J):
     tool("click", ref=ref(s, 'button "Save and Continue'), **T)
     tool("click", expect="the page changed", expect_error=True, ref=ref(s, 'textbox'), **T)
     tool("wait_for", expect="condition met", text="application questions", timeout="20000", **T)
-    tid2 = J(tool("tab_new", expect="--- page now", url="http://127.0.0.1:18999/apply.html"))["tabId"]
+    tid2 = J(tool("tab_new", expect="--- page now", url="http://127.0.0.1:18999/apply.html", newTab=True))["tabId"]
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out", "dl-test/")
     tool("download", expect="savedTo", url="/apply.html", savePath=out, overwrite=True, **T)
     assert os.path.exists(out + "apply.html")

@@ -3,6 +3,8 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { WebSocketServer } from 'ws';
 
 const HOME = process.env.HOME;
@@ -28,6 +30,15 @@ const browsers = new Map();   // browserId -> { ws, info }
 const pending = new Map();    // hubId -> { ws, id, bws }
 let seq = 0;
 
+// which program is behind a connection: a temporary browser profile started by some tool shows up here by name
+function whoIs(port) {
+  try {
+    const out = execFileSync('ss', ['-tnpH', 'state', 'established', `( sport = :${Number(port)} )`], { encoding: 'utf8', timeout: 2000 }); const pid = /pid=(\d+)/.exec(out)?.[1]; if (!pid) return '';
+    const cmd = (p) => { try { return fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').split(/\0| (?=--)/); } catch { return []; } }; const up = (p) => { try { return /^PPid:\s*(\d+)/m.exec(fs.readFileSync(`/proc/${p}/status`, 'utf8'))?.[1]; } catch { return null; } };
+    let p = pid; while (cmd(p).some(a => a.startsWith('--type='))) p = up(p); const dir = cmd(p).find(a => a.startsWith('--user-data-dir=')); let q = up(p); while (q > 1 && /^(ba|da|z)?sh$/.test(path.basename(cmd(q)[0] || ''))) q = up(q);
+    return `pid=${p} profile=${dir ? dir.slice(16) : 'default'} started-by=${path.basename(cmd(q)[0] || '?')}`;
+  } catch { return ''; }
+}
 const send = (ws, obj) => { try { ws.send(JSON.stringify(obj)); } catch {} };
 
 wss.on('connection', (ws, req) => {
@@ -47,7 +58,7 @@ wss.on('connection', (ws, req) => {
         role = 'extension'; bid = String(m.browser?.id || crypto.randomUUID().slice(0, 8));
         const old = browsers.get(bid); if (old && old.ws !== ws) old.ws.close(4000, 'replaced');
         browsers.set(bid, { ws, info: { ...m.browser, id: bid, connectedAt: new Date().toISOString() } });
-        log('browser connected', bid, m.browser?.name, m.browser?.version);
+        log('browser connected', bid, m.browser?.name, m.browser?.version, whoIs(req.socket.remotePort));
       } else if (m.role === 'agent') {
         if (origin) { ws.close(4003, 'agents connect locally'); return; }
         role = 'agent';

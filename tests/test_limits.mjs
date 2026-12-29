@@ -10,7 +10,7 @@ await run('stated reset times are understood', () => {
   near(L.statedReset(null, '{"retryDelay": "34s"}', now), now + 34e3); near(L.statedReset(null, 'quota resets at 2027-01-15T00:00:00Z', now), Date.parse('2027-01-15T00:00:00Z')); near(L.statedReset(null, 'usage limit, try again at Jan 5th, 2027 9:30 AM', now), Date.parse('Jan 5, 2027 9:30 AM'));
   near(L.statedReset(hd({ 'x-ratelimit-reset': String(now + 5 * H) }), '', now), now + 5 * H); assert.equal(L.statedReset(null, 'model has 128000 tokens', now), null); assert.equal(L.statedReset(null, 'try again in 900 days', now), null);
 });
-await run('the reason is recognised', () => { for (const [s, b, k] of [[429, 'Too many requests', 'rate'], [429, 'Free usage limit reached', 'quota'], [429, 'Limit 30 requests per minute (RPM)', 'rate'], [429, 'monthly quota exceeded', 'quota'], [402, '', 'credit'], [401, 'x', 'auth'], [0, 'Please log in', 'auth'], [503, 'oops', 'down']]) assert.equal(L.classifyLimit(s, null, b).kind, k, b); });
+await run('the reason is recognised', () => { for (const [s, b, k] of [[429, 'Too many requests', 'rate'], [429, 'Free usage limit reached', 'quota'], [429, 'Limit 30 requests per minute (RPM)', 'rate'], [429, 'monthly quota exceeded', 'quota'], [402, '', 'credit'], [429, 'PROMOTION_MODEL_LIMIT_REACHED Sign up for free', 'quota'], [401, 'x', 'auth'], [0, 'Please log in', 'auth'], [503, 'oops', 'down']]) assert.equal(L.classifyLimit(s, null, b).kind, k, b); });
 await run('pauses grow only after a new failure, survive midnight, and a new key starts clean', () => {
   const q = { kind: 'quota' }; let t = now; const waits = []; for (let i = 0; i < 9; i++) { L.block('x', q, { fp: 'a', now: t }); L.block('x', q, { fp: 'a', now: t + 1 }); const e = L.allLimits().x; waits.push((e.until - t) / H); t = e.until; }
   assert.deepEqual(waits, [1, 3, 6, 12, 24, 72, 168, 168, 168]); assert.ok(L.blocked('x', { fp: 'a', now: t - 1 })); assert.equal(L.blocked('x', { fp: 'a', now: t }).due, true); assert.equal(L.blocked('x', { fp: 'NEW', now: t - 1 }), null); L.unblock('x');
@@ -23,6 +23,13 @@ await run('a lane out for days is not called again, the others take over, and it
 });
 await run('retired models are replaced from the live list', async () => {
   reply = (u, o) => /\/models/.test(u) ? J(200, { data: [{ id: 'whisper-9' }, { id: 'new/gpt-oss-300b' }] }) : /new\/gpt-oss-300b/.test(o.body) ? say('fresh') : J(404, 'model not found'); const r = await P.complete({ prompt: 'x', provider: 'groq' }); assert.equal(r.model, 'new/gpt-oss-300b');
+});
+await run('a bad score fades, and code jobs go to the least busy agent', async () => {
+  const st = (h) => ({ groq: { ok: 0.1, secs: 5, n: 9, at: Date.now() - h * H } }); assert.ok(P.laneScore('groq', st(0)) < 0.2 && P.laneScore('groq', st(24)) > 0.6);
+  const bin = path.join(T, 'bin'); fs.mkdirSync(bin); for (const n of ['codex', 'kilo', 'agy', 'opencode']) fs.writeFileSync(path.join(bin, n), '#!/bin/sh\n', { mode: 0o755 }); const old = process.env.PATH; process.env.PATH = bin + ':' + old;
+  const { spawn } = await import('node:child_process'); const code = `const {claimCoder}=await import(${JSON.stringify(new URL('../lib/superagent.mjs', import.meta.url).href)});const t={id:'s'+process.pid+'-1',kind:'code',status:'running'};await claimCoder(t);console.log(t.agent);setTimeout(()=>{},3000)`;   // real processes, same instant
+  const got = (await Promise.all([1, 2, 3, 4].map(() => new Promise(r => { let o = ''; const c = spawn(process.execPath, ['--input-type=module', '-e', code]); c.stdout.on('data', d => o += d); c.on('close', () => r(o.trim())); })))).sort();
+  process.env.PATH = old; assert.deepEqual(got, ['agy', 'codex', 'kilo', 'opencode']);
 });
 await run('command-line agents: the printed reset time is used', () => { const t = "Error: You've hit your usage limit. Try again in 6 days."; O.markDown('codex', O.downReason(t), t); const d = O.downInfo('codex'); assert.ok(d.mins > 5.9 * 1440 && d.kind === 'quota', JSON.stringify(d)); L.unblock('cli:codex'); });
 await run('a team run that loses every lane is saved and resumes without redoing finished work', async () => {

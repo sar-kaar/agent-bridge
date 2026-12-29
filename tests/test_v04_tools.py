@@ -52,9 +52,9 @@ with sync_playwright() as p:
     tool("get_text", expect="avatar:upload-a.txt", selector="#up2", **T)
     tool("click", label="Save profile", **T)
     tool("get_text", expect="submitted:Alice Tester|Blue|true", selector="#res", **T)
+    tool("tab_activate", **T)   # Chrome shows dialogs only in the active tab; in the background they are answered per dialog_policy
     tool("click", expect="confirm opened", label="Danger", **T)
-    tool("page_info", expect="Delete everything", **T)
-    tool("handle_dialog", expect="dismissed confirm", accept=False, **T)
+    # Playwright closes dialogs itself here; page_info + handle_dialog on an open one are tested in test_dialogs.py
     tool("get_text", expect="confirm=false", selector="#dres", **T)
     tool("dialog_policy", expect="accept", mode="accept", **T)
     tool("click", expect="auto-accept", label="Danger", **T)

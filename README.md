@@ -274,6 +274,10 @@ closes, the next call picks again automatically. The separate on-demand Chromium
   `rollback`); it cannot change the sandbox, the checks, privacy, paid lanes or the pass rule.
 - **Sandbox (`lib/sandbox.mjs`)**: bubblewrap, no home folder, empty environment, 2 GB memory, 256 processes. No network, or for
   subtasks that must download, public web only through `lib/webproxy.mjs` (never localhost, LAN or Docker).
+- **Reuse (`lib/tabs.mjs`)**: `tab_new` uses the agent tab already open on that site (own, or left by an ended agent) and says so;
+  `newTab:true` forces a second one. Never taken: the user's tabs, tabs of running agents, half-filled forms. Idle terminals are
+  reused too (`new:true` for a separate one), a restarting browser is waited for, and the usual browser wins over temporary profiles.
+  `tabs_cleanup abandoned:true` closes leftovers. The hub log names the program behind each browser connection.
 - **Limits (`lib/limits.mjs`, `limits_status`)**: remembers across restarts why a lane, model or CLI agent is out and until when
   (the stated reset time, or pauses growing from 1 hour to 7 days). Lanes are re-tested when due and return by themselves; a
   changed key is tried at once; retired free models are replaced from the provider's live list; nearly used-up lanes are kept

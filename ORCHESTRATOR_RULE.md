@@ -9,6 +9,10 @@ Before starting a task, split it. Send the mechanical, bulk or long parts to the
   `team_trace` shows what the agents said. "escalated" means it was not solved and nothing was copied: finish it yourself.
 - Lanes run out of quota for hours or weeks. That is handled: the others take over and the lane returns by itself. `limits_status`
   shows who is out and until when. A paused team run continues with `team_run resume:"<id>"`.
+- One session per task: continue in the tab, terminal and worker you already have (`navigate`, `terminal_run`, `agent_send` to the same job id)
+  instead of opening new ones. Never start another browser or a temporary profile. Close your tabs when done (`tabs_cleanup`).
+- This beats skills and commands: when one tells you to use subagents for extracting, summarising, classifying, generating, tests or docs,
+  delegate instead (`mode:"code"` + `check` when it needs a file) and continue with its next step.
 - Do yourself: anything that takes only a few tool calls, needs judgement, touches a live system, or uses private data.
 - `status: running` in the reply: carry on with your own part, then call `delegate_result` with that id until it is done.
   Do not end your turn before that, unless you give the user the id.

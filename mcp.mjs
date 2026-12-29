@@ -13,6 +13,7 @@ import { SEC_TOOLS, engagementStart, commandScopeCheck, logCommand, setScopeAll,
 import { SCAN_TOOLS } from './lib/scans.mjs';
 import { SOL_TOOLS } from './lib/solidity.mjs';
 import { LLM_TOOLS, laneStats } from './lib/providers.mjs';
+import { claim, release, pickReuse, abandoned, sawBrowser, usualBrowser, IDLE_MS } from './lib/tabs.mjs';
 import { teamRestore } from './lib/team.mjs';
 import { SUPER_TOOLS, delegateStop } from './lib/superagent.mjs';
 import { isNested, logUse, usageReport } from './lib/state.mjs';
@@ -137,7 +138,7 @@ const targetSchema = (extra = {}) => ({ type: 'object', properties: { ...target 
 const TOOLS = [
   // meta
   ['wait_user', 'Keep waiting for the user to finish a handoff / ask_user / request_approval / pick_element that returned "still waiting". Waits up to ~45s per call; call again while it says still waiting.', S({ id: Str('wait id from the earlier result') }, ['id'])],
-  ['tabs_cleanup', 'Close the tabs YOU opened with tab_new in this session (never the user\'s own tabs). keep = tab ids to leave open. Do this when you finish a task or have more than ~8 tabs open.', S({ keep: { type: 'array', items: { type: 'number' }, description: 'tab ids to keep open' } })],
+  ['tabs_cleanup', 'Close the tabs YOU opened with tab_new in this session (never the user\'s own tabs). keep = tab ids to leave open. Do this when you finish a task or have more than ~8 tabs open.', S({ keep: { type: 'array', items: { type: 'number' }, description: 'tab ids to keep open' }, abandoned: B('also close tabs left behind by agents that have ended') })],
   ['browsers_list', 'List the user\'s browsers/profiles that have the Agent Bridge extension (e.g. Brave, Chrome, Tor Browser, Firefox). Every listed browser is fully agent-controllable: use tab_new to open pages in it (agentTabs:0 just means no agent tab is open yet). These are the ONLY browsers to use; do not start other browsers', S({})],
   ['browser_launch', 'Start a dedicated agent browser that has Agent Bridge built in, and select it: kind "tor" = Chromium routed through Tor (anonymous IP, .onion sites, wiped profile, ~20-60 s to connect), kind "agent" = the separate agent-browser profile. It stays running while this agent session is open and stops ~2 min after. Every tab in these browsers is agent-controllable.', S({ kind: Str('', ['tor', 'agent']) }, ['kind'])],
   ['tor_check', 'Check whether the selected browser\'s traffic goes through Tor (asks check.torproject.org from the extension, without scripting any page). Returns usingTor and the exit IP.', S({})],
@@ -145,7 +146,7 @@ const TOOLS = [
   ['browser_select', 'Choose which connected browser/profile to control. browserId = an id from browsers_list, or a name such as "tor", "brave", "chrome", "firefox" (matches browser name or label).', S({ browserId: Str('id from browsers_list') }, ['browserId'])],
   // tabs & windows
   ['tabs_list', 'List tabs the agent may control: tabs in the purple "Agent" tab group (the user can drag tabs in to share them).', S({})],
-  ['tab_new', 'USE THIS WHENEVER the user wants to open, visit, browse or log into any website — this is the ONLY way to browse; never use curl/wget/WebFetch or another browser. Prefer navigate in a tab you already opened; close finished tabs (tabs_cleanup). Open a new tab in the "Agent" tab group (uses the user\'s real profile and logins) and wait for it to load. Opens SILENTLY in the background by default — it does not switch the user\'s active tab. You read the page from the returned snapshot, so you never need it focused; only pass background:false if the user explicitly asks to bring the tab to the foreground.', S({ url: Str('URL to open'), background: B('default true (open without stealing focus); false to focus it') })],
+  ['tab_new', 'USE THIS WHENEVER the user wants to open, visit, browse or log into any website — this is the ONLY way to browse; never use curl/wget/WebFetch or another browser. If an agent tab is already open on that site it is reused automatically (the result says so), with its login. Close finished tabs (tabs_cleanup). Otherwise opens a new tab in the "Agent" tab group (uses the user\'s real profile and logins) and wait for it to load. Opens SILENTLY in the background by default — it does not switch the user\'s active tab. You read the page from the returned snapshot, so you never need it focused; only pass background:false if the user explicitly asks to bring the tab to the foreground.', S({ url: Str('URL to open'), newTab: B('true = open a second tab even if this site is already open'), background: B('default true (open without stealing focus); false to focus it') })],
   ['tab_close', 'Close an agent tab.', S({ ...tab })],
   ['tab_activate', 'Bring an agent tab and its window to the front.', S({ ...tab })],
   ['tab_duplicate', 'Duplicate an agent tab (the copy also joins the Agent group).', S({ ...tab })],
@@ -434,12 +435,20 @@ async function describeBrowsers() {
     return { id: b.id, browser: `${b.name} ${b.version || ''}`.trim(), ...info, selected: b.id === selected };
   }));
 }
+let counted = null;
 async function autoSelect() {
-  const list = await call('browsers');
+  let list = await call('browsers'); const want = PINNED || selected;
+  // a browser that restarts is back within seconds: wait for it instead of failing or moving to another one
+  for (let i = 0; i < 12 && (want ? !list.some(b => b.id === want) : !list.length); i++) { await new Promise(r => setTimeout(r, 1000)); list = await call('browsers'); }
+  await chooseBrowser(list);
+  const now = selected || (list.length === 1 ? list[0].id : null); if (now && now !== counted) { counted = now; sawBrowser(now); }
+}
+async function chooseBrowser(list) {
   if (PINNED) { if (!list.some(b => b.id === PINNED)) throw new Error(`pinned browser ${PINNED} (AGENT_BRIDGE_BROWSER) is not connected; refusing to use another browser`); selected = PINNED; return; }
   if (selected && !list.some(b => b.id === selected)) selected = null;   // selected browser went away: pick again
   if (selected) return;
   if (list.length < 2) return;
+  const usual = usualBrowser(list.map(b => b.id)); if (usual) { selected = usual; return; }
   const d = await describeBrowsers();
   const withAgent = d.filter(b => b.agentTabs > 0), focused = d.filter(b => b.focused);
   const pick = withAgent.length === 1 ? withAgent[0] : focused.length === 1 ? focused[0] : null;
@@ -593,14 +602,34 @@ function normTarget(a) {
 // The extension remembers ONE last-used tab for everybody, so with two agents on a browser an omitted tabId could hit the
 // other agent's tab. Each server process therefore remembers its own.
 const TAB_TOOLS = new Set(TOOLS.filter(t => t[2].properties?.tabId).map(t => t[0]));
-let myTab = null;
+let myTab = null; const lastUsed = new Map();
+const browserId = async () => selected || (await call('browsers'))[0]?.id || '';
 async function runTool(name, args) {
   args = { ...(args || {}) };
   if (TAB_TOOLS.has(name)) { if (args.tabId == null && myTab != null) args.tabId = myTab; else if (args.tabId != null) myTab = Number(args.tabId); }
+  if (args.tabId != null) lastUsed.set(Number(args.tabId), Date.now());
   const r = await runToolRaw(name, args);
+  if (args.tabId != null) lastUsed.set(Number(args.tabId), Date.now());
   if (name === 'browser_select' || (name === 'tab_close' && Number(args.tabId) === myTab)) myTab = null;
-  if ((name === 'tab_new' || name === 'tab_duplicate') && r?.tabId != null) myTab = r.tabId;
+  if ((name === 'tab_new' || name === 'tab_duplicate') && r?.tabId != null) { myTab = r.tabId; lastUsed.set(r.tabId, Date.now()); claim(await browserId(), r.tabId, r.url || args.url); }
+  if (name === 'navigate' && r?.tabId != null && OPENED.has(r.tabId)) claim(await browserId(), r.tabId, r.url || args.url);
+  if (name === 'tab_close' && args.tabId != null) release(await browserId(), args.tabId);
   return r;
+}
+// tab_new first looks for a tab an agent already has on that site. Never the user's own tabs, never one another agent is
+// using, never one with a half-filled form. newTab:true opens a second one on purpose.
+const DIRTY = `[...document.querySelectorAll('input,textarea,select')].some(e=>!['hidden','submit','button'].includes(e.type)&&(e.type==='checkbox'||e.type==='radio'?e.checked!==e.defaultChecked:e.tagName==='SELECT'?[...e.options].some(o=>o.defaultSelected)&&![...e.selectedOptions].every(o=>o.defaultSelected):e.value!==e.defaultValue))||[...document.querySelectorAll('[contenteditable=true],[contenteditable=""]')].some(e=>e.innerText.trim())`;
+async function reuseTab(args) {
+  if (args.newTab || !args.url || args.background === false) return null;
+  try {
+    await autoSelect(); const b = await browserId(), l = await call('tabs_list', {}, 10000), hit = pickReuse(l?.tabs, args.url, { browser: b, lastUsed }); if (!hit) return null;
+    const id = hit.tab.tabId; let r;
+    if (hit.how === 'same') r = hit.tab;
+    else { if (hit.tab.url !== 'about:blank') { const d = await call('evaluate', { tabId: id, expression: DIRTY }, 8000).catch(() => null); if (!/^false$/.test(String(d?.result ?? d?.value ?? d))) return null; }
+      r = await call('navigate', { tabId: id, url: args.url }, 60000); }
+    myTab = id; lastUsed.set(id, Date.now()); claim(b, id, r?.url || args.url);
+    return { ...(r && typeof r === 'object' ? r : {}), tabId: id, reused: hit.how === 'same' ? 'this page was already open, so no new tab was opened (not reloaded: use navigate to reload)' : 'an agent tab already open on this site was used; pass newTab:true if you really need a second one' };
+  } catch { return null; }
 }
 async function runToolRaw(name, args) {
   if (name === 'browsers_list') return describeBrowsers();
@@ -725,7 +754,7 @@ function termGet(id) {
     if (hit) { t = { session: hit, cwd: HOME, konsolePid: null, adopted: true }; TERMS.set(String(id), t); }
   }
   if (!t) throw new Error(`no terminal "${id}". Open one with terminal_open first (open now: ${[...TERMS.keys()].join(', ') || 'none'}).`);
-  termEnsureVisible(t);
+  termEnsureVisible(t); t.used = Date.now();
   return t;
 }
 // With visible terminals on (the user's setting), a terminal that has no window gets one the moment it is used, so the
@@ -770,6 +799,12 @@ async function terminalOpen(a) {
       return `reusing visible terminal ${lid} (the user is watching it live; run every command there with terminal_run)${tail}`;
     }
   }
+  if (!a.new && !a.show) for (const [lid, t] of [...TERMS.entries()].reverse()) {   // an idle terminal of ours does the job: no new session per command
+    if (t.konsolePid || Date.now() - (t.used || 0) < IDLE_MS) continue; let cmd = ''; try { cmd = execFileSync('tmux', ['display-message', '-p', '-t', t.session, '#{pane_current_command}'], { encoding: 'utf8' }).trim(); } catch { TERMS.delete(lid); continue; }
+    if (!/^(ba|z|fi|da)?sh$/.test(cmd)) continue; t.used = Date.now(); const dir = a.cwd ? expand(a.cwd) : HOME; if (!fs.existsSync(dir)) throw new Error(`cwd does not exist: ${dir}`);
+    execFileSync('tmux', ['send-keys', '-t', t.session, '-l', `cd ${JSON.stringify(dir)}`]); execFileSync('tmux', ['send-keys', '-t', t.session, 'Enter']); await napMs(200);
+    return `reusing idle terminal ${lid} (cwd ${dir}; pass new:true for a separate one)${a.command ? '\n\n' + await terminalRun({ id: lid, command: a.command, lines: a.lines }) : ''}`;
+  }
   const id = String(++termSeq);
   const session = `agentbridge-${process.pid}-${id}`;
   const cwd = a.cwd ? expand(a.cwd) : HOME;
@@ -782,7 +817,7 @@ async function terminalOpen(a) {
     const proc = spawn('konsole', ['--separate', '--nofork', '-e', 'tmux', 'attach', '-t', session], { detached: true, stdio: 'ignore' });
     proc.unref(); konsolePid = proc.pid;
   }
-  TERMS.set(id, { session, cwd, konsolePid, hidden: a.show === false && a.explicitHidden });
+  TERMS.set(id, { used: Date.now(), session, cwd, konsolePid, hidden: a.show === false && a.explicitHidden });
   let tail = '';
   if (a.command) { await napMs(a.show ? 700 : 300); tail = '\n\n' + await terminalRun({ id, command: a.command, lines: a.lines }); }   // let the shell draw its prompt first
   return `opened terminal ${id} (${a.show ? 'visible konsole' : 'headless tmux'}, cwd ${cwd}${a.show ? '' : '; background — no window until you screenshot it'})${tail}`;
@@ -971,7 +1006,8 @@ async function runToolPlus(name, args) {
   }
   if (name === 'tabs_cleanup') {
     const keep = new Set((args.keep || []).map(Number)); const closed = [];
-    for (const id of [...OPENED]) if (!keep.has(id)) { try { await call('tab_close', { tabId: id }, 20000); closed.push(id); } catch {} OPENED.delete(id); }
+    if (args.abandoned) { await autoSelect(); const l = await call('tabs_list', {}, 10000); for (const id of abandoned(l?.tabs, await browserId())) OPENED.add(id); }
+    for (const id of [...OPENED]) if (!keep.has(id)) { try { await call('tab_close', { tabId: id }, 20000); closed.push(id); release(await browserId(), id); } catch {} OPENED.delete(id); }
     return `closed ${closed.length} tab(s) you opened${keep.size ? `; kept ${[...keep].join(', ')}` : ''}. The user's own tabs were not touched.`;
   }
   // argument fixes agents commonly get wrong
@@ -987,7 +1023,7 @@ async function runToolPlus(name, args) {
     return out + (name === 'handoff' && /^user finished/.test(out) ? await pageAfter(args.tabId) : '');
   }
   let r;
-  try { r = await runTool(name, args); }
+  try { r = (name === 'tab_new' && await reuseTab(args)) || await runTool(name, args); }
   catch (e) {
     const m = String(e.message || e);
     if (/not found or stale/.test(m) && args.tabId != null) throw new Error(`${m.replace('; take a new snapshot', '')}: the page changed. Use the refs below.${await pageAfter(args.tabId)}`);

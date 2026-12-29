@@ -533,8 +533,8 @@ async function clickTarget(tab, a) {
   // No trustworthy point lands on the element itself — an overlay sits on top, or the box is zero-size/a wrapper.
   // For a plain left click, dispatch it on the element so its own handler fires, instead of clicking the overlay.
   if (p.covered && !a.double && (a.button || 'left') === 'left' && !(a.modifiers && a.modifiers.length)) {
-    await inPage(tab, 'jsClick', tgt(a), a.frameId);
-    return { note: ` (DOM click on the element: a real click was blocked by ${p.covered})` };
+    await dbg(tab.id); await unlessDialog(tab.id, inPage(tab, 'jsClick', tgt(a), a.frameId));
+    return { dialog: openDialog(tab.id), note: ` (DOM click on the element: a real click was blocked by ${p.covered})` };
   }
   const d = await mouseAt(tab.id, p.x, p.y, { clicks: a.double ? 2 : 1, button: a.button || 'left', modifiers: modMask(a.modifiers), human: a.human });
   return { dialog: d, covered: p.covered };
@@ -591,10 +591,17 @@ async function objectIdFor(tab, a) {
   return r.result.objectId;
 }
 function waitLoadOrSettle(tabId, ms = 400) { return sleep(ms).then(async () => { const t = await chrome.tabs.get(tabId).catch(() => null); if (t?.status === 'loading') await waitLoad(tabId, 20000); }); }
+// While a dialog is open the page is frozen and every script in it waits for the answer: never wait for those.
+const openDialog = (id) => TABSTATE.get(id)?.dialog || null;
+async function unlessDialog(id, p) {
+  let t; const seen = new Promise(r => { t = setInterval(() => { if (openDialog(id)) r(undefined); }, 100); });
+  p.catch(() => {}); try { return await Promise.race([p, seen]); } finally { clearInterval(t); }
+}
 async function afterAction(tab, extra = '') {
-  await sleep(250);
-  await settleDom(tab, 400, 3000).catch(() => {});
-  if (S(tab.id).bgArmed) { const dl = await bgDialogs(tab.id, 'take').catch(() => []); if (dl.length) extra += bgDialogNote(dl, S(tab.id).dialogPolicy); }
+  const had = openDialog(tab.id); if (had) return extra;   // the caller reports it
+  await unlessDialog(tab.id, sleep(250).then(() => settleDom(tab, 400, 3000)).catch(() => {}));
+  if (openDialog(tab.id)) return extra + dialogNote(openDialog(tab.id));
+  if (S(tab.id).bgArmed) { const dl = (await unlessDialog(tab.id, bgDialogs(tab.id, 'take').catch(() => []))) || []; if (dl.length) extra += bgDialogNote(dl, S(tab.id).dialogPolicy); }
   const t = await chrome.tabs.get(tab.id).catch(() => null);
   if (t?.status === 'loading') { await waitLoad(tab.id, 20000); const t2 = await chrome.tabs.get(tab.id); return `${extra}\n(page navigated → ${t2.url}; take a new snapshot)`; }
   if (t && t.url !== tab.url) return `${extra}\n(URL changed → ${t.url})`;

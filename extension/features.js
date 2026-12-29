@@ -21,7 +21,14 @@ const READ_SAFE = new Set(['profile_info', 'tabs_list', 'windows_list', 'self_up
 const summarize = (p) => { const o = { ...p }; for (const k of Object.keys(o)) if (typeof o[k] === 'string' && o[k].length > 120) o[k] = o[k].slice(0, 120) + '…'; delete o.data; return JSON.stringify(o); };
 
 function mcBroadcast() { chrome.runtime.sendMessage({ type: 'mc-update' }).catch(() => {}); }
-function mcLog(entry) { MC.log.push({ t: new Date().toLocaleTimeString(), ...entry }); if (MC.log.length > 400) MC.log.splice(0, MC.log.length - 400); mcBroadcast(); }
+// Kept across restarts (last 500): time, kind, tool, ok. Never arguments, page text or anything typed.
+let SAVED = null, saveTimer = null;
+function keepLog(e) {
+  const row = { t: new Date().toISOString(), kind: e.kind, ...(e.op ? { op: e.op } : {}), ...(e.ok !== undefined ? { ok: !!e.ok } : {}), ...(e.kind === 'control' && !/^settings/.test(e.text || '') ? { text: String(e.text).slice(0, 60) } : {}) };
+  SAVED ??= chrome.storage.local.get({ activity: [] }).then(v => v.activity);
+  SAVED.then(l => { l.push(row); if (l.length > 500) l.splice(0, l.length - 500); saveTimer ??= setTimeout(() => { saveTimer = null; chrome.storage.local.set({ activity: l }); }, 1000); }).catch(() => {});
+}
+function mcLog(entry) { keepLog(entry); MC.log.push({ t: new Date().toLocaleTimeString(), ...entry }); if (MC.log.length > 400) MC.log.splice(0, MC.log.length - 400); mcBroadcast(); }
 function badge() {
   if (MC.stopped) setBadge('STOP', '#b91c1c');
   else if ([...MC.pending.values()].length) setBadge('?', '#d97706');
@@ -378,7 +385,7 @@ Object.assign(HANDLERS, {
     if (res.cancelled) throw new Error('user cancelled the element picker');
     return res.result;
   },
-  async mc_state() { const s = await mcState(); delete s.log; return s; },
+  async mc_state({ activity } = {}) { if (activity) return (await chrome.storage.local.get({ activity: [] })).activity.slice(-activity); const s = await mcState(); delete s.log; return s; },
 
   // ----- numbered screenshot (set-of-marks) -----
   async screenshot_marked({ tabId, maxChars }) {

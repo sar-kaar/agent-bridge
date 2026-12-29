@@ -19,7 +19,7 @@ def session(start_page, port=18999):
         shutil.copy(os.path.expanduser("~/.config/agent-bridge/com.agentbridge.pair.json"), prof + "/NativeMessagingHosts/")
         ctx = p.chromium.launch_persistent_context(prof, headless=True, **BROWSER, args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
         global CTX; CTX = ctx   # for tests that need the extension itself
-        ctx.on("page", lambda pg: pg.on("dialog", lambda d: None))   # leave dialogs to Agent Bridge (Playwright would auto-dismiss)
+        [pg.on("dialog", lambda d: None) for pg in ctx.pages]; ctx.on("dialog", lambda d: None); ctx.on("page", lambda pg: pg.on("dialog", lambda d: None))   # leave dialogs to Agent Bridge (Playwright would auto-dismiss)
         try:
             env = {**os.environ, "AGENT_BRIDGE_OUT_DIR": S + "/out"}
             test_id = None
