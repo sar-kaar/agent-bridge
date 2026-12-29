@@ -291,6 +291,8 @@ const TOOLS = [
   ['terminal_screenshot', 'Capture the terminal window as a PNG — ONLY for the user\'s evidence/PoC/report. Do NOT screenshot just to read output: terminal_run and terminal_read already give you the text. Brings the window to the front and captures it with spectacle; savePath also writes it to disk.', S({ id: Str(''), savePath: Str('optional path to also save the PNG') }, ['id'])],
   ['terminal_close', 'Close a terminal you opened (its tmux session and konsole window). Omit id to close all you opened.', S({ id: Str('terminal id; omit for all') })],
   ['terminal_list', 'List the terminals you opened in this session.', S({})],
+  ['gpu_status', 'Is the NVIDIA GPU free, how much video memory is left, and which installed programs can use it (with ready commands). Read-only. Check it before heavy compute.', S({})],
+  ['gpu_run', 'USE THIS, without being asked, for heavy compute that would otherwise run on the CPU: password/hash cracking (hashcat), video encoding (ffmpeg nvenc), local AI models, CUDA/OpenCL code, large parallel maths. Runs a shell command in a terminal with the NVIDIA GPU selected, falls back to the CPU on battery or when video memory is short, and reports whether the GPU was really used. Not for network scans, web requests, text parsing, builds or browsers. Long job: read it later with terminal_read. In your own shell the same thing is `gpu-run CMD`.', S({ command: Str('the shell command'), id: Str('terminal id; omit to use a free one or open one'), cwd: Str('working directory when no id is given'), needMB: N('free video memory needed (default 300)'), waitMs: N('wait before reading output, ms (default 5000)'), lines: N(''), force: B('as in terminal_run: only after the user confirmed the target is authorized') }, ['command'])],
   // superagent: one entry point that routes, fixes, judges, votes and map-reduces
   ['delegate', 'THE DEFAULT WAY TO OFFLOAD WORK. Give a task; it picks the method: mode "code" (cwd/files/check given: a CLI worker writes it, the check is run, and failures are sent back for up to fix_rounds automatic fixes), "answer" (fan out to every live free LLM lane, then a judge model scores and merges the answers), "verdict" (yes/no questions: majority vote, judge only when lanes disagree), "bulk" (input text / inputFile / items: map-reduce split across every live lane, then merged), "pipeline" (plan -> code with auto-fix -> multi-model review -> fix). mode "auto" (default) chooses. Secrets/PII are scrubbed before anything leaves the machine. Returns within `wait` seconds; continue with delegate_result.', S({ task: Str('the full, self-contained instruction or question'), mode: Str('default auto', ['auto', 'code', 'answer', 'verdict', 'bulk', 'pipeline', 'team']), cwd: Str('project folder (code/pipeline): files come from here, output is copied back'), files: Arr({ type: 'string' }, 'files (relative to cwd) the worker may read/edit'), check: Str('shell command that must exit 0 (tests); enables auto-fix'), fix_rounds: N('auto-fix attempts after a failed check, 0-6 (default 3)'), agent: Str('first worker for code (default codex; falls back automatically)'), input: Str('bulk: the big text to process'), inputFile: Str('bulk: read the big text from this file'), items: Arr({}, 'bulk: list of items to process in batches'), merge: B('bulk: true = always merge the parts with a model into one short answer (e.g. a single summary); default: merge short results, join long ones complete and in order'), n: N('answer/verdict: how many lanes (default 6/7)'), judge: B('answer: false = skip the judge, return raw answers'), tier: Str('answer/verdict: strong (default: each lane on its BEST model, weak lanes skipped) | fast (every lane, first/cheap model)', ['strong', 'fast']), paid: B('also use wallet/paid lanes (sandbase, anthropic_claude)'), max_tokens: N('per-lane answer cap'), wait: N('seconds to wait inline, 0-50 (default 45)') }, ['task'])],
   ['delegate_result', 'Status/result of a delegate task (id s1, s2…). Waits up to `wait` seconds.', S({ id: Str('task id'), wait: N('0-50, default 45') }, ['id'])],
@@ -352,7 +354,7 @@ const GROUPS = {
   automation: ['record_start', 'record_stop', 'skills_list', 'skill_get', 'skill_save', 'skill_run', 'skill_delete', 'watch_add', 'watch_wait', 'watch_list', 'watch_remove'],
   security: ['scope_set', 'scope_get', 'scope_all', 'replay_request', 'fuzz_request', 'har_export', 'find_secrets', 'extract_endpoints', 'security_headers', 'sink_monitor', 'sink_findings', 'js_sources', 'proxy_set', 'proxy_clear', 'proxy_status'],
   system: ['add_init_script', 'remove_init_script', 'inject_css', 'cdp_raw', 'clipboard_read', 'clipboard_write', 'history_search', 'bookmarks_search'],
-  desktop: ['terminal_open', 'terminal_run', 'terminal_type', 'terminal_read', 'terminal_screenshot', 'terminal_close', 'terminal_list'],
+  desktop: ['terminal_open', 'terminal_run', 'terminal_type', 'terminal_read', 'terminal_screenshot', 'terminal_close', 'terminal_list', 'gpu_status', 'gpu_run'],
   orchestrator: ['agents_list', 'agent_run', 'agent_result', 'agent_send', 'agent_run_all', 'agent_apply', 'agent_restore', 'agent_stop', 'agent_jobs'],
   solidity: ['sol_run', 'sol_result', 'sol_stop'],
   secops: ['sec_playbooks', 'sec_playbook', 'sec_toolkit', 'engagement_start', 'engagement_status', 'scope_check', 'finding_add', 'findings_list', 'engagement_report', 'ioc_extract', 'sec_scan'],
@@ -828,6 +830,17 @@ async function terminalRun(a) {
   const out = await termCapture(t.session, a.lines || 40);
   return sc.msg && !sc.block ? `${sc.msg}\n${out}` : out;
 }
+const GPU_RUN = new URL('./gpu-run', import.meta.url).pathname;
+async function gpuStatus() { return (await termCp()).execFileSync(GPU_RUN, ['status'], { encoding: 'utf8', timeout: 30000 }); }
+async function gpuRun(a) {
+  const cmd = String(a.command || '').trim(); if (!cmd) throw new Error('command is required');
+  const sc = commandScopeCheck(cmd);   // on the plain command: quoting below would hide the tool name from the check
+  if (sc.block && !a.force) throw new Error(sc.msg);
+  const sh = (x) => `'${x.replace(/'/g, `'\\''`)}'`, need = Number(a.needMB) > 0 ? ` --need ${Math.ceil(Number(a.needMB))}` : '';
+  let id = a.id, note = '';
+  if (!id) { note = await terminalOpen({ cwd: a.cwd }); id = /terminal (\d+)/.exec(note)[1]; note += '\n\n'; await napMs(300); }
+  return note + await terminalRun({ id, command: `${sh(GPU_RUN)}${need} -c ${sh(cmd)}`, waitMs: a.waitMs ?? 5000, lines: a.lines, force: a.force });
+}
 async function terminalType(a) {
   const t = termGet(a.id);
   const { execFileSync } = await termCp();
@@ -947,6 +960,8 @@ async function runToolPlus(name, args) {
   if (name === 'file_dialog') return fileDialog(args);
   if (name === 'terminal_open') return terminalOpen(args);
   if (name === 'terminal_run') return terminalRun(args);
+  if (name === 'gpu_status') return gpuStatus();
+  if (name === 'gpu_run') return gpuRun(args);
   if (name === 'terminal_type') return terminalType(args);
   if (name === 'terminal_read') return terminalRead(args);
   if (name === 'terminal_screenshot') return terminalScreenshot(args);
@@ -1078,7 +1093,7 @@ process.on('unhandledRejection', (e) => { try { process.stderr.write(`[agent-bri
 process.on('uncaughtException', (e) => { if (e?.code === 'EPIPE') process.exit(0); try { process.stderr.write(`[agent-bridge] uncaughtException: ${e?.stack || e}\n`); } catch {} });
 const out = (m) => { try { process.stdout.write(JSON.stringify(m) + '\n'); } catch { /* client gone */ } };
 let clientName = 'unknown';
-const ALWAYS_LOAD = new Set(['delegate', 'delegate_result']);   // Claude Code hides MCP tools behind a search step; keep these two in view
+const ALWAYS_LOAD = new Set(['delegate', 'delegate_result', 'gpu_run']);   // Claude Code hides MCP tools behind a search step; keep these in view
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', async (line) => {
   let m; try { m = JSON.parse(line); } catch { return; }

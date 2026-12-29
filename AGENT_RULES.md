@@ -3,6 +3,13 @@
 These rules are sent to every MCP client as the agent-bridge server instructions (mcp.mjs reads this file at startup),
 so all agents (Kilo, Claude Code, Codex, Cursor, Cline…) follow the same workflow. Edit here, nowhere else.
 
+## GPU for heavy work (decide yourself, the user does not have to ask)
+- Heavy compute goes to the NVIDIA GPU: hash cracking, video encoding, local AI models, CUDA/OpenCL, large parallel maths.
+  Use `gpu_run` (or `gpu-run CMD` in your own shell). `gpu_status` shows free video memory and ready commands.
+- Many programs stay on the CPU unless told: ffmpeg needs `-c:v h264_nvenc`, PyTorch `.to('cuda')`, llama.cpp a CUDA build
+  and `-ngl 99`. `gpu-run` says at the end if the GPU was NOT used: fix the command, do not just repeat it.
+- Leave on the CPU: network scans, web requests, parsing, builds, browsers, jobs of a few seconds. One GPU job at a time.
+
 ## Using the browser
 - The user's real browsers (Brave, Tor Browser) are reached ONLY through the `agent-bridge` MCP tools. Never start
   another browser, Playwright, or headless Chrome for the user's tasks.
