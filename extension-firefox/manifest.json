@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Agent Bridge",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Lets your local AI agents (via MCP) control tabs in this browser, including Tor Browser. Talks only to a local relay over native messaging: no network, no token in the browser.",
   "browser_specific_settings": {
     "gecko": {

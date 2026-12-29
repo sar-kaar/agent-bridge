@@ -46,15 +46,16 @@ async function onRelay(m) {
     const h = HANDLERS[m.op];
     if (!h) throw new Error(`"${m.op}" is not available in ${host}: it needs the Chrome DevTools protocol (or this add-on version is older than the MCP server). Keep working in this browser with the other tools (snapshot, click, type, fill_form, get_text, screenshot, evaluate…).`);
     const note = await gate(m.op, params);
-    let result = await h(params);
+    let result = GUARDED.has(m.op) ? await resolveTab(params.tabId).then(t => guarded(t.id, params.frameId, () => h({ ...params, tabId: t.id }))) : await h(params);
     if (note) result = typeof result === 'string' ? result + note : result;
-    if (!QUIET.has(m.op)) mcLog(`${m.op} ${JSON.stringify(params).slice(0, 120)}`);
+    if (!QUIET.has(m.op)) mcLog(`${m.op} ${JSON.stringify(params).slice(0, 120)}`, true, { kind: 'tool', op: m.op, ok: true });
     send({ id: m.id, result });
   } catch (e) {
-    if (!QUIET.has(m.op)) mcLog(`${m.op} ✗ ${String(e?.message || e).slice(0, 160)}`, false);
+    if (!QUIET.has(m.op)) mcLog(`${m.op} ✗ ${String(e?.message || e).slice(0, 160)}`, false, { kind: 'tool', op: m.op, ok: false });
     send({ id: m.id, error: String(e?.message || e) });
   }
 }
+const GUARDED = new Set(['click', 'hover', 'type', 'press_key', 'select_option', 'set_checked', 'fill_form', 'evaluate', 'navigate', 'history']);
 const QUIET = new Set(['profile_info', 'wait', 'mc_state']);
 
 // ------------------------------------------------------------------ which tabs agents may touch
@@ -78,9 +79,10 @@ async function resolveTab(tabId) {
 const tabInfo = (t) => ({ tabId: t.id, title: t.title, url: t.url, active: t.active, windowId: t.windowId, status: t.status, private: t.incognito });
 function waitLoad(tabId, timeoutMs = 30000) {
   return new Promise((resolve) => {
-    const done = () => { clearTimeout(to); browser.tabs.onUpdated.removeListener(l); resolve(); };
+    const done = () => { clearTimeout(to); clearInterval(iv); browser.tabs.onUpdated.removeListener(l); resolve(); };
     const l = (id, ch) => { if (id === tabId && ch.status === 'complete') done(); };
     const to = setTimeout(done, timeoutMs);
+    const iv = setInterval(() => loadDialog(tabId).then(y => { if (y) done(); }), 1000);   // frozen by a dialog: it will not finish
     browser.tabs.onUpdated.addListener(l);
     browser.tabs.get(tabId).then(t => { if (t.status === 'complete' && !/^about:blank$/.test(t.url)) { /* may already be done */ } }).catch(done);
   });
@@ -88,12 +90,43 @@ function waitLoad(tabId, timeoutMs = 30000) {
 
 // ------------------------------------------------------------------ page engine (shared page.js)
 const PRIV = /^(about:|moz-extension:|view-source:|resource:|chrome:)/;
+const STUCK = Symbol('stuck');
+const LOAD_DIALOG = 'the page opened a JavaScript dialog while loading and is frozen until the user answers it (add-ons cannot press its buttons in this browser). Ask the user to answer it, or close the tab.';
+async function timersStopped(tabId, where) {
+  const ask = (code) => Promise.race([browser.tabs.executeScript(tabId, { code, ...where, runAt: 'document_start' }).then(r => r?.[0] === true, () => null), sleep(4000).then(() => false)]);
+  return (await ask('new Promise(r => setTimeout(() => r(true), 0))')) === false && (await ask('true')) === true;
+}
+// Between tasks document.currentScript is always null: seeing one means that script is frozen inside a dialog.
+async function loadDialog(tabId) {
+  const [b] = await Promise.race([browser.tabs.executeScript(tabId, { code: '!!document.currentScript', runAt: 'document_start' }).catch(() => []), sleep(1000).then(() => [])]);
+  return b === true;
+}
+const USER_ONLY = 'Add-ons cannot press its buttons in this browser: ask the user to answer it, or close the tab. To have dialogs answered for you, set dialog_policy accept or dismiss before the action.';
 async function inPage(tab, op, args = {}, frameId) {
   if (PRIV.test(tab.url || '')) throw new Error(`cannot script browser page ${tab.url}; navigate somewhere first`);
   const where = frameId ? { frameId } : {};
-  await browser.tabs.executeScript(tab.id, { file: '/page.js', ...where, runAt: 'document_idle' });
-  const code = `(async () => { const r = globalThis.__agentOp(${JSON.stringify(op)}, ${JSON.stringify(args)}); return r && typeof r.then === 'function' ? await r : r; })()`;
-  const [res] = await browser.tabs.executeScript(tab.id, { code, ...where, runAt: 'document_idle' });
+  const ready = browser.tabs.executeScript(tab.id, { file: '/page.js', ...where, runAt: 'document_idle' }); ready.catch(() => {});
+  for (let i = 0; await Promise.race([ready.then(() => 0), sleep(i ? 1000 : 300).then(() => STUCK)]) === STUCK; i++) {
+    if (await loadDialog(tab.id)) throw new Error(LOAD_DIALOG);
+    if (i >= 25) throw new Error('the page is still loading after 25s; try again, or navigate somewhere else');
+  }
+  // __agentBusy is set only while our own synchronous page code runs. Firefox still runs other scripts while a dialog
+  // is open, so a second script that finds it set knows the first one is frozen inside alert/confirm/prompt.
+  const code = `(async () => { let r; globalThis.__agentBusy = true; try { r = globalThis.__agentOp(${JSON.stringify(op)}, ${JSON.stringify(args)}); } finally { globalThis.__agentBusy = false; } return r && typeof r.then === 'function' ? await r : r; })()`;
+  const run = browser.tabs.executeScript(tab.id, { code, ...where, runAt: 'document_idle' }); run.catch(() => {});
+  let over = false;
+  const frozen = (async () => {
+    while (!over) {
+      await sleep(600); if (over) return;
+      const [b] = await browser.tabs.executeScript(tab.id, { code: 'globalThis.__agentBusy === true', ...where, runAt: 'document_start' }).catch(() => []);
+      if (b && !over) return STUCK;
+      // A dialog opened later by async code: Firefox stops the page's timers while it is open, but still runs our scripts.
+      if (b === false && !over && await timersStopped(tab.id, where) && !over) return STUCK;
+    }
+  })();
+  let got; try { got = await Promise.race([run, frozen]); } finally { over = true; }
+  if (got === STUCK) throw Object.assign(new Error(`a JavaScript dialog opened and is waiting. ${USER_ONLY}`), { dialogOpen: true });
+  const [res] = got || [];
   if (!res) throw new Error('page did not answer (navigating, or frame gone?)');
   if (res.__error) throw new Error(res.__error);
   return res.__ok;
@@ -104,16 +137,48 @@ const trunc = (s, n) => (s.length > n ? s.slice(0, n) + `\n…(truncated, ${s.le
 async function settle(tabId, ms = 400) { await sleep(ms); const t = await browser.tabs.get(tabId).catch(() => null); if (t?.status === 'loading') await waitLoad(tabId, 15000); }
 
 // dialog policy survives navigations
-const dialogPolicy = new Map();
+const dialogPolicy = new Map();   // tabId -> { mode, promptText } | { manual: true }
+const arming = new Map();         // tabId -> number of actions running now
+const polFor = (id) => dialogPolicy.get(id) || (arming.has(id) ? { mode: 'dismiss' } : null);
 browser.webNavigation.onCommitted.addListener(async (d) => {
-  const pol = dialogPolicy.get(d.tabId); if (!pol || d.frameId !== 0) return;
+  const pol = polFor(d.tabId); if (!pol || pol.manual || d.frameId !== 0) return;
   await browser.tabs.executeScript(d.tabId, { file: '/page.js', runAt: 'document_start' }).catch(() => {});
   await browser.tabs.executeScript(d.tabId, { code: `globalThis.__agentOp('dialogs', ${JSON.stringify(pol)})`, runAt: 'document_start' }).catch(() => {});
 });
 
+const dialogText = (l, policy) => l.map(d => `\n⚠ The page opened ${d.type}("${d.message.slice(0, 200)}"); it was answered ${d.answered}${policy ? ' (by the dialog policy)' : d.type === 'alert' ? '' : '. If OK is what you want, set dialog_policy mode=accept for this tab and repeat the action.'}`).join('');
+// Run an action that may open a dialog. Without a policy, dialogs are answered Cancel while the action runs and named in
+// its result; afterwards the page gets its own dialogs back, for the user. With policy manual the real dialog stays open.
+async function guarded(tabId, frameId, fn) {
+  const own = dialogPolicy.get(tabId); const live = () => browser.tabs.get(tabId);
+  const temp = !own; if (temp) arming.set(tabId, (arming.get(tabId) || 0) + 1);
+  try {
+    await inPage(await live(), 'dialogs', own || { mode: 'dismiss' }, frameId).catch(() => {});   // a policy too: this frame, or the last page load, may have missed it
+    let r;
+    try { r = await fn(); } catch (e) { if (!e.dialogOpen) throw e; return `done, but a JavaScript dialog opened: ${e.message} Do not repeat the action.`; }
+    if (await loadDialog(tabId)) return (typeof r === 'string' ? r : JSON.stringify(r, null, 1)) + `\n⚠ JavaScript dialog opened: ${LOAD_DIALOG}`;
+    if (own?.manual) return r;
+    const l = await inPage(await live(), 'dialogLog', { fresh: true }, frameId).catch(() => []);
+    return l.length ? (typeof r === 'string' ? r : JSON.stringify(r, null, 1)) + dialogText(l, !!own) : r;
+  } finally {
+    if (temp) {
+      const n = arming.get(tabId) - 1; if (n > 0) arming.set(tabId, n); else arming.delete(tabId);
+      if (n <= 0 && !dialogPolicy.has(tabId)) for (const f of new Set([undefined, frameId || undefined])) await live().then(t => inPage(t, 'dialogs', { manual: true }, f)).catch(() => {});
+    }
+  }
+}
+browser.tabs.onRemoved.addListener((id) => { dialogPolicy.delete(id); arming.delete(id); });
+
 // ------------------------------------------------------------------ mission control: STOP, approvals, log
 const MC = { stopped: false, pending: new Map(), seq: 0, log: [], picks: new Map() };
-function mcLog(text, ok = true) { MC.log.push({ t: new Date().toLocaleTimeString(), text, ok }); if (MC.log.length > 200) MC.log.shift(); }
+// Kept across restarts (last 500), except in Tor Browser: time, kind, tool, ok. Never arguments, page text or anything typed.
+let saved = null, saveTimer = null;
+function keepLog(row) {
+  if (host === 'Tor Browser') return;   // it promises to leave no trace on disk
+  saved ??= browser.storage.local.get({ activity: [] }).then(v => v.activity);
+  saved.then(l => { l.push({ t: new Date().toISOString(), ...row }); if (l.length > 500) l.splice(0, l.length - 500); saveTimer ??= setTimeout(() => { saveTimer = null; browser.storage.local.set({ activity: l }); }, 1000); }).catch(() => {});
+}
+function mcLog(text, ok = true, row = null) { if (row) keepLog(row); MC.log.push({ t: new Date().toLocaleTimeString(), text, ok }); if (MC.log.length > 200) MC.log.shift(); }
 const RISKY_RE = /\b(submit|pay|payment|buy|purchase|order|checkout|check out|send|delete|remove|destroy|confirm|transfer|withdraw|deposit|post|publish|share|sign ?up|register|subscribe|unsubscribe|deactivate|apply|accept|agree|authori[sz]e|allow|grant|install|donate|reserve|invite|revoke|reset)\b/i;
 const INPUT_OPS = new Set(['click', 'hover', 'type', 'press_key', 'select_option', 'set_checked', 'fill_form', 'navigate', 'history', 'tab_new', 'tab_close', 'evaluate', 'http_request', 'storage', 'pick_element']);
 async function gate(op, p) {
@@ -167,7 +232,7 @@ async function askUser({ kind = 'approval', title, detail = '', tabId, choices, 
   timeoutMs = timeoutMs || (kind === 'handoff' ? 15 * 60000 : 180000);
   let resolve; const p = new Promise(r => { resolve = r; });
   MC.pending.set(id, { id, kind, title, detail, tabId, choices, resolve });
-  refreshBadge(); mcLog(`asks: ${title}`);
+  refreshBadge(); mcLog(`asks: ${title}`, true, { kind: 'ask' });
   if (tabId) browser.tabs.executeScript(tabId, { code: overlayCode(id, kind, title, detail, choices) }).catch(() => {});
   browser.notifications.create('mc-' + id, { type: 'basic', iconUrl: 'icons/icon128.png', title: kind === 'handoff' ? 'Agent needs you' : 'Agent Bridge: approval needed', message: String(title).slice(0, 200) }).catch(() => {});
   const timer = setTimeout(() => answer(id, kind === 'handoff' ? 'timeout' : 'deny', 'no answer (timed out)'), timeoutMs);
@@ -178,7 +243,7 @@ function answer(id, value, note = '') {
   MC.pending.delete(id);
   if (q.tabId) browser.tabs.executeScript(q.tabId, { code: `document.getElementById('__agent_mc_${id}')?.remove()` }).catch(() => {});
   browser.notifications.clear('mc-' + id).catch(() => {});
-  mcLog(`${q.title} → ${value}${note ? ` (“${note}”)` : ''}`);
+  mcLog(`${q.title} → ${value}${note ? ` (“${note}”)` : ''}`, true, { kind: 'answer' });
   q.resolve({ approved: ['approve', 'done', 'yes'].includes(value), value, note }); refreshBadge(); return true;
 }
 
@@ -197,8 +262,8 @@ async function popupState() {
     agentTabs: (await Promise.all([...agentTabs].map(id => browser.tabs.get(id).catch(() => null)))).filter(Boolean).map(t => ({ id: t.id, title: t.title })) };
 }
 async function popupControl(m) {
-  if (m.action === 'stop') { MC.stopped = true; for (const id of [...MC.pending.keys()]) answer(id, 'deny', 'user pressed STOP'); mcLog('⛔ STOP'); }
-  if (m.action === 'resume') { MC.stopped = false; mcLog('▶ resumed'); }
+  if (m.action === 'stop') { MC.stopped = true; for (const id of [...MC.pending.keys()]) answer(id, 'deny', 'user pressed STOP'); mcLog('⛔ STOP', true, { kind: 'control', text: 'STOP' }); }
+  if (m.action === 'resume') { MC.stopped = false; mcLog('▶ resumed', true, { kind: 'control', text: 'resumed' }); }
   if (m.action === 'share') agentTabs.add(m.tabId);
   if (m.action === 'unshare') agentTabs.delete(m.tabId);
   if (m.action === 'settings') await browser.storage.local.set(m.values);
@@ -225,7 +290,7 @@ const HANDLERS = {
     const t = await browser.tabs.create({ url: url || 'about:blank', active: !background });
     agentTabs.add(t.id); lastTabId = t.id;
     if (url) await waitLoad(t.id);
-    return tabInfo(await browser.tabs.get(t.id));
+    return { ...tabInfo(await browser.tabs.get(t.id)), ...(url && await loadDialog(t.id) ? { warning: LOAD_DIALOG } : {}) };
   },
   async tab_close({ tabId }) { const t = await resolveTab(tabId); await browser.tabs.remove(t.id); return `closed tab ${t.id}`; },
   async tab_activate({ tabId }) { const t = await resolveTab(tabId); await browser.tabs.update(t.id, { active: true }); await browser.windows.update(t.windowId, { focused: true }); return `activated ${t.id}`; },
@@ -249,7 +314,7 @@ const HANDLERS = {
   async get_markdown(a) { const t = await resolveTab(a.tabId); const s = await inPage(t, 'markdown', { maxChars: a.maxChars }, a.frameId); return `URL: ${s.url}\nTitle: ${s.title}\n\n${s.markdown}`; },
   async get_links(a) { const t = await resolveTab(a.tabId); return inPage(t, 'links', { filter: a.filter, limit: a.limit }, a.frameId); },
   async extract_tables(a) { const t = await resolveTab(a.tabId); return inPage(t, 'tables', { ...tgt(a), limit: a.limit, maxRows: a.maxRows }, a.frameId); },
-  async page_info(a) { const t = await resolveTab(a.tabId); return { tabId: t.id, ...(await inPage(t, 'pageInfo', {}, a.frameId)), dialogPolicy: dialogPolicy.get(t.id)?.mode || 'browser default' }; },
+  async page_info(a) { const t = await resolveTab(a.tabId); return { tabId: t.id, ...(await inPage(t, 'pageInfo', {}, a.frameId)), dialogPolicy: dialogPolicy.get(t.id)?.mode || (dialogPolicy.has(t.id) ? 'manual' : 'default: Cancel during agent actions') }; },
   async click(a) {
     const t = await resolveTab(a.tabId); const before = t.url;
     const r = await inPage(t, 'synthClick', { ...tgt(a), double: a.double, button: a.button, modifiers: a.modifiers }, a.frameId);
@@ -349,13 +414,13 @@ const HANDLERS = {
   async storage(a) { const t = await resolveTab(a.tabId); return inPage(t, 'storage', { kind: a.kind, action: a.action, key: a.key, value: a.value }, a.frameId); },
   async dialog_policy({ tabId, mode, promptText = '' }) {
     const t = await resolveTab(tabId);
-    if (mode === 'manual') { dialogPolicy.delete(t.id); return 'dialogs left to the browser (they will block the page until the user answers)'; }
-    const pol = { mode, promptText }; dialogPolicy.set(t.id, pol); await inPage(t, 'dialogs', pol);
+    if (mode === 'manual') { await inPage(t, 'dialogs', { manual: true }); dialogPolicy.set(t.id, { manual: true }); return 'dialogs left to the browser: only the user can answer them'; }
+    const pol = { mode, promptText }; await inPage(t, 'dialogs', pol); dialogPolicy.set(t.id, pol);
     return `alert/confirm/prompt will be ${mode === 'accept' ? 'accepted' : 'dismissed'} automatically in tab ${t.id} (also after navigation); read them with handle_dialog`;
   },
   async handle_dialog({ tabId }) {
     const t = await resolveTab(tabId); const l = await inPage(t, 'dialogLog', { clear: true });
-    return l.length ? l : 'no dialogs recorded. In Firefox set dialog_policy accept|dismiss first; dialogs then never block and are logged here.';
+    return l.length ? l : 'no dialogs recorded. In Firefox a dialog cannot be answered after it opened: set dialog_policy accept|dismiss before the action; dialogs then never block and are listed here.';
   },
   async request_approval({ tabId, title, detail, timeoutMs }) { const t = tabId ? await resolveTab(tabId).catch(() => null) : null; const r = await askUser({ title: title || 'Approve the next step?', detail, tabId: t?.id ?? lastTabId ?? undefined, timeoutMs }); return { approved: r.approved, note: r.note }; },
   async ask_user({ tabId, question, choices, timeoutMs }) {
@@ -380,7 +445,7 @@ const HANDLERS = {
       const r = await askUser({ title: 'Turn on AUTOPILOT? Agents will never ask you again (approvals auto-yes, questions auto-answered, handoffs fail fast). Scope rules still apply.', tabId: lastTabId ?? undefined });
       if (!r.approved) throw new Error('user declined autopilot');
     }
-    await browser.storage.local.set({ autopilot: !!enable }); mcLog(`autopilot ${enable ? 'ON' : 'OFF'}`);
+    await browser.storage.local.set({ autopilot: !!enable }); mcLog(`autopilot ${enable ? 'ON' : 'OFF'}`, true, { kind: 'control', text: `autopilot ${enable ? 'ON' : 'OFF'}` });
     return `autopilot ${enable ? 'ON: no more prompts' : 'OFF'}`;
   },
   async notify_user({ title = 'Agent Bridge', message }) { await browser.notifications.create({ type: 'basic', iconUrl: 'icons/icon128.png', title, message: String(message).slice(0, 500) }); return 'notification shown'; },

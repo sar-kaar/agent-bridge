@@ -640,15 +640,25 @@
       const t = await r.text(); const h = {}; r.headers.forEach((v, k) => { h[k] = v; });
       return { status: r.status, url: r.url, headers: h, body: t.length > maxChars ? t.slice(0, maxChars) + `\n…(${t.length} chars)` : t };
     },
-    dialogs({ mode = 'accept', promptText = '' }) {
+    dialogs({ mode = 'accept', promptText = '', manual = false }) {
       // Firefox: replace alert/confirm/prompt in the page so they never block the agent; log what they said.
+      // manual: put the page's own functions back, so the user gets real dialogs again.
       const W = window.wrappedJSObject; if (!W || typeof exportFunction !== 'function') return { ok: false };
-      const log = (globalThis.__agentDialogs ||= []);
-      const mk = (type) => exportFunction((msg) => { log.push({ type, message: String(msg ?? ''), t: Date.now() }); return type === 'confirm' ? mode === 'accept' : type === 'prompt' ? (mode === 'accept' ? promptText : null) : undefined; }, W);
-      W.alert = mk('alert'); W.confirm = mk('confirm'); W.prompt = mk('prompt');
+      const log = (globalThis.__agentDialogs ||= []); const st = (globalThis.__agentDialogHook ||= { orig: null, mine: null });
+      if (st.orig) { for (const k of Object.keys(st.orig)) if (W[k] === st.mine[k]) W[k] = st.orig[k]; st.orig = null; }
+      if (manual) return { ok: true };
+      const mk = (type) => exportFunction((msg, def) => {
+        const yes = mode === 'accept'; const v = type === 'confirm' ? yes : type === 'prompt' ? (yes ? promptText || String(def ?? '') : null) : undefined;
+        log.push({ type, message: String(msg ?? ''), answered: type === 'alert' || yes ? 'OK' : 'Cancel', t: Date.now() }); return v;
+      }, W);
+      st.orig = { alert: W.alert, confirm: W.confirm, prompt: W.prompt };
+      W.alert = mk('alert'); W.confirm = mk('confirm'); W.prompt = mk('prompt'); st.mine = { alert: W.alert, confirm: W.confirm, prompt: W.prompt };
       return { ok: true };
     },
-    dialogLog({ clear }) { const l = (globalThis.__agentDialogs ||= []); const out = l.slice(); if (clear) l.length = 0; return out; },
+    dialogLog({ clear, fresh }) {   // fresh: only what no action result has reported yet
+      const l = (globalThis.__agentDialogs ||= []); const out = l.filter(d => !fresh || !d.seen).map(({ seen, ...d }) => d);
+      for (const d of l) d.seen = true; if (clear) l.length = 0; return out;
+    },
     iframeRect({ url }) {
       const f = deepAll(document, 'iframe').find(f => f.src === url || (url && f.src && url.startsWith(f.src)));
       if (!f) return null; const r = f.getBoundingClientRect(); const cs = getComputedStyle(f);
