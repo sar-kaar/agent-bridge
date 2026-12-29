@@ -105,7 +105,8 @@ function mcOverlay(id, kind, title, detail, choices) {
 function mcOverlayRemove(id) { document.getElementById('__agent_mc_' + id)?.remove(); }
 
 async function askUser({ kind = 'approval', title, detail = '', tabId, timeoutMs, choices }) {
-  const _st = await settings(); if (_st.autopilot || _st.approvalMode === 'off') {   // autopilot or 'Ask me before: nothing': answer instantly, never block the agent
+  const _st = await settings(); if (_st.autopilot || (_st.approvalMode === 'off' && kind !== 'handoff')) {   // a handoff is not an approval: with approvals off the user is still there to log in
+      // autopilot or 'Ask me before: nothing': answer instantly, never block the agent
     mcLog({ kind: 'answer', text: `🤖 autopilot ${kind}: ${title}` });
     if (kind === 'handoff') return { approved: false, value: 'autopilot', note: 'autopilot is ON: no human available' };
     const first = choices?.[0]?.[0];

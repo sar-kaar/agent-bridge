@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-sec-test-'));
 process.env.AGENT_BRIDGE_ENGAGEMENTS_DIR = path.join(T, 'eng');
 process.env.AGENT_BRIDGE_TERMINAL_SHOW = '0';
+process.env.AGENT_BRIDGE_SCOPE_ALL_FILE = path.join(T, 'scope-all');   // not the user's live switch
 const S = await import('../lib/security.mjs');
 const { secScan } = await import('../lib/scans.mjs');
 let fail = 0;

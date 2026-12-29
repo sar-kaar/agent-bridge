@@ -1,7 +1,7 @@
 J = lambda txt: __import__("json").loads(txt.split("\n\n--- page")[0])
 import json, subprocess, sys, time, os, tempfile, http.server, threading, functools, shutil
 from playwright.sync_api import sync_playwright
-S=os.path.dirname(os.path.abspath(__file__)); ROOT=os.path.dirname(S); EXT=os.path.expanduser("~/.local/share/agent-bridge/extension")  # run `agent-bridge unpacked` first
+S=os.path.dirname(os.path.abspath(__file__)); ROOT=os.path.dirname(S); EXT=os.environ.get("AB_TEST_EXT") or os.path.expanduser("~/.local/share/agent-bridge/extension")  # run `agent-bridge unpacked` first
 srv=http.server.ThreadingHTTPServer(("127.0.0.1",18999),functools.partial(http.server.SimpleHTTPRequestHandler,directory=S+"/site"))
 srv.RequestHandlerClass.log_message=lambda *a:None
 threading.Thread(target=srv.serve_forever,daemon=True).start()
@@ -9,7 +9,7 @@ results=[]
 with sync_playwright() as p:
     prof=tempfile.mkdtemp(prefix="agent-bridge-test-"); os.makedirs(prof+"/NativeMessagingHosts")
     shutil.copy(os.path.expanduser("~/.config/agent-bridge/com.agentbridge.pair.json"), prof+"/NativeMessagingHosts/")
-    ctx=p.chromium.launch_persistent_context(prof, headless=True, channel="chromium", accept_downloads=True, args=[f"--disable-extensions-except={EXT}",f"--load-extension={EXT}"])
+    ctx=p.chromium.launch_persistent_context(prof, headless=True, **({"channel": "chromium"} if os.path.isdir(os.path.expanduser("~/.cache/ms-playwright")) else {"executable_path": "/usr/bin/chromium"}), accept_downloads=True, args=[f"--disable-extensions-except={EXT}",f"--load-extension={EXT}"])
     ctx.on("page", lambda pg: pg.on("dialog", lambda d: None))   # leave dialogs to Agent Bridge (Playwright would auto-dismiss)
     ctx.on("page", lambda pg: pg.on("dialog", lambda d: None))  # stop Playwright auto-dismissing dialogs
     time.sleep(4)

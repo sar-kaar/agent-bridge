@@ -24,6 +24,7 @@ PY
               --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET" 2>&1 | grep -viE "secret|jwt" ; rm -rf "$S"
             ls -1t "$D"/dist/signed/*.xpi 2>/dev/null | head -1 | sed 's/^/signed: /';;
   build-xpi) mkdir -p "$D/dist"; rm -f "$D/dist/agent-bridge-firefox.xpi"; (cd "$D/extension-firefox" && zip -qr -X "$D/dist/agent-bridge-firefox.xpi" .) && echo "built $D/dist/agent-bridge-firefox.xpi";;
+  usage)    node "$D/mcp.mjs" usage "${2:-7}";;
   update)   node "$D/mcp.mjs" update;;
   pair)     for dir in ~/.config/BraveSoftware/Brave-Browser ~/.config/chromium ~/.config/google-chrome ~/.config/microsoft-edge ~/.config/vivaldi ~/.config/opera ~/.config/agent-browser-profile; do [ -d "$dir" ] && mkdir -p "$dir/NativeMessagingHosts" && cp "$CFG/com.agentbridge.pair.json" "$dir/NativeMessagingHosts/" && echo "auto-pair enabled for $dir"; done;;
   restart-all) systemctl --user restart agent-bridge.service
@@ -33,5 +34,5 @@ PY
                echo "  - Claude Desktop: quit and restart the app"
                echo "  - VS Code extensions: reload the window (Developer: Reload Window)"
                echo "WARNING: this also drops any in-flight agent_run jobs.";;
-  *) echo "usage: agent-bridge [status|pair|build|build-xpi|sign-xpi|update|unpacked|token|logs|restart|restart-all|ext-path]"; exit 2;;
+  *) echo "usage: agent-bridge [status|usage [days]|pair|build|build-xpi|sign-xpi|update|unpacked|token|logs|restart|restart-all|ext-path]"; exit 2;;
 esac

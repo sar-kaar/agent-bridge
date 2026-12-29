@@ -1,9 +1,11 @@
 #!/usr/bin/python3 -I
-"""Register the Agent Bridge MCP server (and optionally the agent-browser servers) in every
+"""Register the agent-bridge and orchestrator MCP servers (and optionally the agent-browser servers) in every
 AI agent installed on this machine. Safe to re-run: existing entries are updated, every changed
-file is backed up as <file>.bak.<timestamp>.
+file is backed up as <file>.bak.<timestamp>. Unchanged files are not touched.
+Also writes the "orchestrator first" rule (ORCHESTRATOR_RULE.md) into each agent's global instruction file, between
+markers, so agents delegate without being asked. Edit the rule there and re-run this script.
 
-usage: register-agents.py [--with-browser] [--with-tor] [--dry-run] [--only claude,cursor,...]
+usage: register-agents.py [--with-browser] [--with-tor] [--dry-run] [--no-rules] [--servers=orchestrator] [--only claude,cursor,...]
 """
 import json, os, re, shutil, subprocess, sys, time
 
@@ -16,13 +18,15 @@ ONLY = next((a.split("=", 1)[1] if "=" in a else args[args.index(a) + 1] for a i
 ONLY = set(ONLY.split(",")) if ONLY else None
 TS = time.strftime("%Y%m%d%H%M%S")
 
-SERVERS = {"agent-bridge": [NODE, f"{ROOT}/mcp.mjs"]}
+SERVERS = {"agent-bridge": [NODE, f"{ROOT}/mcp.mjs"], "orchestrator": [NODE, f"{ROOT}/mcp.mjs", "--orchestrator"]}
 if "--with-browser" in args:
     SERVERS["playwright"] = [f"{ROOT}/agent-browser/agent-browser-mcp", "playwright"]
     SERVERS["chrome-devtools"] = [f"{ROOT}/agent-browser/agent-browser-mcp", "devtools"]
 if "--with-tor" in args:
     SERVERS["playwright-tor"] = [f"{ROOT}/agent-browser/agent-browser-mcp", "playwright-tor"]
     SERVERS["chrome-devtools-tor"] = [f"{ROOT}/agent-browser/agent-browser-mcp", "devtools-tor"]
+_srv = next((a.split("=", 1)[1] for a in args if a.startswith("--servers=")), None)
+if _srv: SERVERS = {k: v for k, v in SERVERS.items() if k in _srv.split(",")}
 # clients that cap the number of tools get the core toolset only
 CORE_ONLY = {"cursor"}
 
@@ -58,8 +62,13 @@ def env_for(client, name):
 def json_client(client, path, key, entry):
     if not (os.path.exists(path) or os.path.isdir(os.path.dirname(path))): return False
     d = load_json(path); d.setdefault(key, {})
-    for name, cmd in SERVERS.items(): d[key][name] = entry(client, name, cmd)
-    backup_write(path, json.dumps(d, indent=2) + "\n"); return True
+    before = json.dumps(d, sort_keys=True)
+    for name, cmd in SERVERS.items():
+        old = d[key].get(name)
+        if old and ROOT in json.dumps(old) and ("--orchestrator" in json.dumps(old)) == (name == "orchestrator"): continue   # already right: keep the user's own options
+        d[key][name] = entry(client, name, cmd)
+    if json.dumps(d, sort_keys=True) != before: backup_write(path, json.dumps(d, indent=2) + "\n")
+    return True
 
 std = lambda c, n, cmd: {"command": cmd[0], "args": cmd[1:], "env": env_for(c, n)}
 CLIENTS = {
@@ -89,24 +98,46 @@ def codex():
     for name, cmd in SERVERS.items():
         block = f'[mcp_servers.{name}]\ncommand = {json.dumps(cmd[0])}\nargs = {json.dumps(cmd[1:])}\nstartup_timeout_sec = 30\n'
         pat = re.compile(rf"^\[mcp_servers\.{re.escape(name)}\]\n(?:(?!\[).*\n?)*", re.M)
-        txt = pat.sub(block, txt) if pat.search(txt) else txt.rstrip() + "\n\n" + block
-    backup_write(path, txt); return True
+        m = pat.search(txt)
+        if m and f'args = {json.dumps(cmd[1:])}' in m.group(0): continue
+        txt = pat.sub(lambda _: block, txt) if m else txt.rstrip() + "\n\n" + block
+    if not os.path.exists(path) or open(path).read() != txt: backup_write(path, txt)
+    return True
 CLIENTS["codex"] = codex
 
 def claude_code():
     if not shutil.which("claude"): return False
+    have = load_json(f"{H}/.claude.json").get("mcpServers", {})
     for name, cmd in SERVERS.items():
+        if [have.get(name, {}).get("command"), *have.get(name, {}).get("args", [])] == cmd: continue
         if DRY: print(f"  (dry-run) claude mcp add -s user {name} -- {' '.join(cmd)}"); continue
         subprocess.run(["claude", "mcp", "remove", "-s", "user", name], capture_output=True)
         subprocess.run(["claude", "mcp", "add", "-s", "user", name, "--", *cmd], check=True, capture_output=True)
     return True
 CLIENTS["claude"] = claude_code
 
+# ---------- the "orchestrator first" rule in each agent's global instructions ----------
+RULE_FILES = {
+    "claude": f"{H}/.claude/CLAUDE.md", "codex": f"{H}/.codex/AGENTS.md", "opencode": f"{H}/.config/opencode/AGENTS.md",
+    "kilo": f"{H}/.config/kilo/AGENTS.md", "gemini": f"{H}/.gemini/GEMINI.md", "qwen": f"{H}/.qwen/QWEN.md",
+    "cline": f"{H}/.cline/rules/orchestrator.md",
+}
+BEGIN, END = "<!-- orchestrator-rule:begin (managed by agent-bridge/scripts/register-agents.py) -->", "<!-- orchestrator-rule:end -->"
+def install_rule(client):
+    path = RULE_FILES.get(client)
+    if not path or "--no-rules" in args: return
+    txt = open(path).read() if os.path.exists(path) else ""
+    if client == "claude" and "Orchestrator MCP" in txt: return   # the user's own CLAUDE.md already has a fuller version
+    block = f"{BEGIN}\n{open(f'{ROOT}/ORCHESTRATOR_RULE.md').read().strip()}\n{END}"
+    pat = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END), re.S)
+    new = pat.sub(lambda _: block, txt) if pat.search(txt) else (txt.rstrip() + "\n\n" + block + "\n").lstrip()
+    if new != txt: backup_write(path, new); print(f"  rule -> {path}")
+
 done = []
 for name, fn in CLIENTS.items():
     if ONLY and name not in ONLY: continue
     try:
-        if fn(): done.append(name); print(f"✔ {name}")
+        if fn(): done.append(name); print(f"✔ {name}"); install_rule(name)
         else: print(f"· {name}: not installed, skipped")
     except Exception as e: print(f"✗ {name}: {e}")
 print(f"\nRegistered {', '.join(SERVERS)} in: {', '.join(done) or 'nothing'}. Restart those agents to load the tools.")

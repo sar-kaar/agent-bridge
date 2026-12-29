@@ -13,7 +13,9 @@ import { SEC_TOOLS, engagementStart, commandScopeCheck, logCommand, setScopeAll,
 import { SCAN_TOOLS } from './lib/scans.mjs';
 import { SOL_TOOLS } from './lib/solidity.mjs';
 import { LLM_TOOLS, laneStats } from './lib/providers.mjs';
-import { SUPER_TOOLS } from './lib/superagent.mjs';
+import { teamRestore } from './lib/team.mjs';
+import { SUPER_TOOLS, delegateStop } from './lib/superagent.mjs';
+import { isNested, logUse, usageReport } from './lib/state.mjs';
 
 const HOME = os.homedir();
 const HUB = process.env.AGENT_BRIDGE_URL || 'ws://127.0.0.1:18765/agent';
@@ -290,14 +292,19 @@ const TOOLS = [
   ['terminal_close', 'Close a terminal you opened (its tmux session and konsole window). Omit id to close all you opened.', S({ id: Str('terminal id; omit for all') })],
   ['terminal_list', 'List the terminals you opened in this session.', S({})],
   // superagent: one entry point that routes, fixes, judges, votes and map-reduces
-  ['delegate', 'THE DEFAULT WAY TO OFFLOAD WORK. Give a task; it picks the method: mode "code" (cwd/files/check given: a CLI worker writes it, the check is run, and failures are sent back for up to fix_rounds automatic fixes), "answer" (fan out to every live free LLM lane, then a judge model scores and merges the answers), "verdict" (yes/no questions: majority vote, judge only when lanes disagree), "bulk" (input text / inputFile / items: map-reduce split across every live lane, then merged), "pipeline" (plan -> code with auto-fix -> multi-model review -> fix). mode "auto" (default) chooses. Secrets/PII are scrubbed before anything leaves the machine. Returns within `wait` seconds; continue with delegate_result.', S({ task: Str('the full, self-contained instruction or question'), mode: Str('default auto', ['auto', 'code', 'answer', 'verdict', 'bulk', 'pipeline']), cwd: Str('project folder (code/pipeline): files come from here, output is copied back'), files: Arr({ type: 'string' }, 'files (relative to cwd) the worker may read/edit'), check: Str('shell command that must exit 0 (tests); enables auto-fix'), fix_rounds: N('auto-fix attempts after a failed check, 0-6 (default 3)'), agent: Str('first worker for code (default codex; falls back automatically)'), input: Str('bulk: the big text to process'), inputFile: Str('bulk: read the big text from this file'), items: Arr({}, 'bulk: list of items to process in batches'), n: N('answer/verdict: how many lanes (default 6/7)'), judge: B('answer: false = skip the judge, return raw answers'), tier: Str('answer/verdict: strong (default: each lane on its BEST model, weak lanes skipped) | fast (every lane, first/cheap model)', ['strong', 'fast']), paid: B('also use wallet/paid lanes (sandbase, anthropic_claude)'), max_tokens: N('per-lane answer cap'), wait: N('seconds to wait inline, 0-50 (default 45)') }, ['task'])],
+  ['delegate', 'THE DEFAULT WAY TO OFFLOAD WORK. Give a task; it picks the method: mode "code" (cwd/files/check given: a CLI worker writes it, the check is run, and failures are sent back for up to fix_rounds automatic fixes), "answer" (fan out to every live free LLM lane, then a judge model scores and merges the answers), "verdict" (yes/no questions: majority vote, judge only when lanes disagree), "bulk" (input text / inputFile / items: map-reduce split across every live lane, then merged), "pipeline" (plan -> code with auto-fix -> multi-model review -> fix). mode "auto" (default) chooses. Secrets/PII are scrubbed before anything leaves the machine. Returns within `wait` seconds; continue with delegate_result.', S({ task: Str('the full, self-contained instruction or question'), mode: Str('default auto', ['auto', 'code', 'answer', 'verdict', 'bulk', 'pipeline', 'team']), cwd: Str('project folder (code/pipeline): files come from here, output is copied back'), files: Arr({ type: 'string' }, 'files (relative to cwd) the worker may read/edit'), check: Str('shell command that must exit 0 (tests); enables auto-fix'), fix_rounds: N('auto-fix attempts after a failed check, 0-6 (default 3)'), agent: Str('first worker for code (default codex; falls back automatically)'), input: Str('bulk: the big text to process'), inputFile: Str('bulk: read the big text from this file'), items: Arr({}, 'bulk: list of items to process in batches'), merge: B('bulk: true = always merge the parts with a model into one short answer (e.g. a single summary); default: merge short results, join long ones complete and in order'), n: N('answer/verdict: how many lanes (default 6/7)'), judge: B('answer: false = skip the judge, return raw answers'), tier: Str('answer/verdict: strong (default: each lane on its BEST model, weak lanes skipped) | fast (every lane, first/cheap model)', ['strong', 'fast']), paid: B('also use wallet/paid lanes (sandbase, anthropic_claude)'), max_tokens: N('per-lane answer cap'), wait: N('seconds to wait inline, 0-50 (default 45)') }, ['task'])],
   ['delegate_result', 'Status/result of a delegate task (id s1, s2…). Waits up to `wait` seconds.', S({ id: Str('task id'), wait: N('0-50, default 45') }, ['id'])],
   ['pipeline', 'Plan -> code (auto-fix until check passes) -> review by several models -> fix. Same args as delegate code mode.', S({ task: Str(''), cwd: Str(''), files: Arr({ type: 'string' }, ''), check: Str(''), fix_rounds: N(''), wait: N('') }, ['task', 'cwd'])],
   ['llm_judge', 'Ask many free models the same question, then a judge model scores the answers, flags errors and returns one merged best answer.', S({ task: Str('the question'), n: N('lanes, default 6'), max_tokens: N(''), wait: N('') }, ['task'])],
   ['llm_map', 'Map-reduce a big input over every live LLM lane in parallel: split, process each part, merge.', S({ task: Str('what to do with each part, e.g. "list every API endpoint"'), input: Str('the text'), inputFile: Str('or a file path'), items: Arr({}, 'or a list of items'), chunkTokens: N('part size, default 3000'), wait: N('') }, ['task'])],
+  ['team_run', 'A full agent team for a bigger goal with several parts: planner (with 3 sub-agents) splits it, workers on different models build the parts in parallel, writing files and RUNNING code and commands in a sandbox until their checks pass, a reviewer (3 sub-reviewers + a tester that runs its own tests) gates the result, up to 3 revisions, then the files are copied to cwd (agent_restore id=<team id> undoes it). Not solved = "escalated", nothing copied. Takes minutes: continue with delegate_result. For one small script use delegate mode "code".', S({ task: Str('the goal, complete and self-contained'), cwd: Str('project folder for the finished files'), files: Arr({ type: 'string' }, 'existing files (relative to cwd) the team may read/edit'), check: Str('your own final test command, exit 0 = pass'), depth: Str('full (default) | fast = no sub-agents, cheaper', ['full', 'fast']), max_revisions: N('0-3, default 3'), budget_tokens: N('default 600000'), network: B('false = never allow network; default: only for subtasks that must download'), resume: Str('id of a paused or interrupted team run: continues where it stopped (task not needed)'), max_wait_min: N('if every lane is at its limit, wait this long for one to return (default 30, max 40)'), wait: N('0-50') })],
+  ['team_trace', 'Every message between the agents of a team run: who sent what to whom, cost and confidence.', S({ id: Str('team id'), full: B('longer payloads') }, ['id'])],
+  ['team_config', 'What the trainer has learned: rules per role, model order, success per model, change history. train:true trains now, rollback:true undoes the last change.', S({ train: B(''), rollback: B(''), trainer_every: N('train after this many runs, default 5'), wait: N('') })],
+  ['limits_status', 'Which free lanes and command-line agents work right now, which are at a limit, why, and when each one comes back.', S({})],
   ['lane_stats', 'Reliability and speed score per LLM lane, learned from real calls (used to order lanes).', S({})],
+  ['usage_report', 'Which agents (Claude, Codex, Kilo, …) used the orchestrator and the agent-bridge, how often, and what failed. Counts only: no arguments or page content are logged.', S({ days: N('default 7'), client: Str('only this client') })],
   // orchestrator: delegate heavy/repetitive work to other local CLI agents, each on its own model + credentials
-  ['agents_list', 'List the other AI coding agents you can delegate work to (opencode, kilo, kilocode, cline, clixad, codex) and whether each is installed. Each runs on ITS OWN model and credentials — use them to offload long, repetitive or parallel work, then review their output yourself.', S({})],
+  ['agents_list', 'List the other AI coding agents you can delegate work to (codex, kilo, agy = Antigravity, opencode, cline, clixad, kilocode) and whether each is installed. Each runs on ITS OWN model and credentials — use them to offload long, repetitive or parallel work, then review their output yourself.', S({})],
   ['agent_run', 'Delegate a task to another agent, which runs autonomously in the background on its own model/credentials. Returns a job id and any output produced within the wait window; keep going with agent_result. ISOLATED BY DEFAULT: the worker runs in an empty scratch folder holding only the `files` you list (paths inside cwd), so it cannot read other private files in the project; files it creates or changes are copied back to cwd when it finishes, after backing up whatever they overwrite (agent_restore undoes it). Pass isolate:false only when the worker needs the whole project — it then runs in cwd, a snapshot is taken first, and you are warned about private-looking files there. Pass `check` (e.g. "python3 -m py_compile x.py && python3 x.py --selftest") and the job only counts as done if that command exits 0; otherwise it is check_failed and nothing is copied back. If the worker\'s backend is down (rate limit, high demand, usage limit, not installed) the task moves to the next agent automatically (fallback). PRIVACY: workers run on EXTERNAL, often free third-party models — never put secrets, credentials, tokens, server logins, logs, customer/student/PII data or private file contents in the task or in `files`. Delegate generic, reusable work; then run it against sensitive data yourself.', S({ agent: Str('opencode | kilo | kilocode | cline | clixad', ['opencode', 'kilo', 'kilocode', 'cline', 'clixad', 'codex']), task: Str('the full, self-contained instruction'), cwd: Str('the project directory: where `files` come from and where output is copied back. Without it the output stays in the job workspace.'), files: Arr({ type: 'string' }, 'files/folders (relative to cwd) to copy into the isolated workspace for the worker to read or edit'), isolate: B('default true. false = run directly in cwd (snapshot taken first; the worker can read everything there)'), check: Str('shell command run in the worker\'s folder after it exits; must exit 0 for the job to be done'), apply: B('default true: copy the worker\'s new/changed files back into cwd when done. false = leave them in the workspace (agent_apply later)'), fallback: { description: 'agents to try, in order, if this one\'s backend is unavailable (default kilo, cline, opencode; agents whose backend reported down in the last 30 min are skipped); false disables', anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'boolean' }] }, wait: N('seconds to wait inline for output, 0-50 (default 40)'), timeout: N('max run seconds before it is killed (default 1800)'), stallSecs: N('warn that it may be stuck after this many seconds without new output (default 150; some workers think silently)'), maxChars: N('cap the output text returned (default 8000)'), noSkip: B('run on this agent even if its backend was reported down recently (default false: a recently-down agent is skipped straight to the fallback)') }, ['agent', 'task'])],
   ['agent_result', 'Get the status and output of a delegated job (from agent_run / agent_send), or of a whole group (id g1, g2… from agent_run_all). Waits up to ~40s for it to finish; call again while it says still running. Follows a job that was moved to a fallback agent.', S({ id: Str('job id or group id, or a persistent key like 12345-3 (shown when the job started; also listed by agent_jobs) for a job from before an MCP restart'), wait: N('seconds to wait, 0-50 (default 40)'), maxChars: N('cap the output text returned (default 8000)') }, ['id'])],
   ['agent_send', 'Send a follow-up message to the SAME worker session as a finished job (e.g. "the check failed with …, fix it"). The worker keeps its earlier context, so don\'t repeat it. Runs as a new job in the same folder; the original job\'s check is reused unless you pass one.', S({ id: Str('the job to continue: its id, or its persistent key (e.g. 12345-3) if the MCP server restarted since'), message: Str('what to tell the worker'), check: Str('optional check command (default: the original job\'s)'), wait: N('seconds to wait inline, 0-50 (default 40)'), timeout: N('max run seconds (default 1800)'), maxChars: N('cap the output text returned (default 8000)') }, ['id', 'message'])],
@@ -359,7 +366,9 @@ const GROUPS = {
 const WANT = (process.env.AGENT_BRIDGE_TOOLSETS || 'all').split(',').map(x => x.trim());
 const ENABLED = WANT.includes('all') ? null : new Set(['core', ...WANT].flatMap(g => GROUPS[g] || [g]));
 // A delegated worker (spawned by agent_run) must not orchestrate further: hide the orchestrator tools from it.
-const NO_ORCH = process.env.AGENT_BRIDGE_NO_ORCHESTRATOR === '1';
+const NO_ORCH = isNested();
+// Workers are meant to be isolated: they also get no access to the user's logged-in browser or terminal (AGENT_BRIDGE_WORKER_BROWSER=1 allows it).
+const WORKER_LOCK = NO_ORCH && process.env.AGENT_BRIDGE_WORKER_BROWSER !== '1';
 // browser_launch / browser_shutdown start separate Chromium instances; hidden unless AGENT_BRIDGE_ALLOW_LAUNCH=1,
 // so agents always use the user's own browsers that have the extension (Brave, Chrome, Tor Browser, Firefox…).
 const ALLOW_LAUNCH = process.env.AGENT_BRIDGE_ALLOW_LAUNCH === '1';
@@ -367,16 +376,18 @@ const ALLOW_LAUNCH = process.env.AGENT_BRIDGE_ALLOW_LAUNCH === '1';
 // the independent "orchestrator" MCP (delegate to CLI agents + free LLM lanes). The orchestrator tools live only there,
 // with their own short instructions, so agents notice and use them instead of overlooking them among ~200 browser tools.
 const ROLE = process.argv.includes('--orchestrator') || process.env.AGENT_BRIDGE_ROLE === 'orchestrator' ? 'orchestrator' : 'bridge';
-const ORCH_SET = new Set([...GROUPS.orchestrator, 'llm_providers', 'llm_health', 'llm_complete', 'llm_fanout', ...Object.keys(SUPER_TOOLS), 'lane_stats']);
+const ORCH_SET = new Set([...GROUPS.orchestrator, 'llm_providers', 'llm_health', 'llm_complete', 'llm_fanout', ...Object.keys(SUPER_TOOLS), 'lane_stats', 'usage_report']);
 const KEEP_ORCH = process.env.AGENT_BRIDGE_KEEP_ORCH === '1';   // legacy: also expose them in agent-bridge
 const roleOk = (n) => ROLE === 'orchestrator' ? ORCH_SET.has(n) : (KEEP_ORCH || !ORCH_SET.has(n));
-const ACTIVE_TOOLS = TOOLS.filter(t => roleOk(t[0]) && (ROLE === 'orchestrator' || !ENABLED || ENABLED.has(t[0])) && (ALLOW_LAUNCH || !['browser_launch', 'browser_shutdown'].includes(t[0])) && !(NO_ORCH && ORCH_SET.has(t[0])));
-const ORCH_RULES = `Orchestrator: hand work to other local CLI agents (kilo, cline, codex, opencode, kilocode, clixad) and to free LLM API lanes, so it runs on THEIR quota, not yours.
+const ACTIVE_TOOLS = TOOLS.filter(t => !WORKER_LOCK && roleOk(t[0]) && (ROLE === 'orchestrator' || !ENABLED || ENABLED.has(t[0])) && (ALLOW_LAUNCH || !['browser_launch', 'browser_shutdown'].includes(t[0])) && !(NO_ORCH && ORCH_SET.has(t[0])));
+const ORCH_RULE = (() => { try { return fs.readFileSync(new URL('./ORCHESTRATOR_RULE.md', import.meta.url), 'utf8').trim(); } catch { return 'Use `delegate` by default for mechanical, bulk or long work.'; } })();
+const ORCH_RULES = `Orchestrator: hand work to other local CLI agents (codex, kilo, agy = Antigravity, opencode, cline, clixad) and to free LLM API lanes, so it runs on THEIR quota, not yours.
 
-USE IT BY DEFAULT (the user asked for this) for heavy, mechanical, repetitive or parallel work: bulk code/scripts, refactors, test writing, large reviews, summarising/classifying many items, second opinions. Do the small/sensitive steps yourself.
+${ORCH_RULE}
+- Bigger goal with several parts -> "team_run" (planner, parallel workers that run code, reviewer, revisions). Who is at a limit -> "limits_status".
 - START WITH "delegate": one call that picks the method (code worker with auto-fix / fanout + judge / majority vote / map-reduce / plan-code-review pipeline). The tools below are the manual controls.
 - File work -> agent_run (agents_list shows what is installed; agent_result collects; agent_send for fixes to the same worker; pass check for code). Split big jobs over several live agents.
-- Non-file work -> llm_fanout (same prompt, every working free provider in parallel) or llm_complete (one prompt, auto fallback). Run llm_health first; never fan into dead lanes.
+- Non-file work -> llm_fanout (same prompt, every working free provider in parallel) or llm_complete (one prompt, auto fallback). Dead lanes are skipped automatically.
 - Cross-check verdicts with agent_run_all or llm_fanout; verify disagreements yourself. You stay accountable: review everything that comes back.
 PRIVACY: workers and LLM lanes are EXTERNAL, often free third-party models. Never send secrets, passwords, tokens, cookies, raw logs, PII or private file contents. Delegate generic work, then run the result on sensitive data yourself. Workers are isolated in a scratch folder with only the files you list.`;
 
@@ -531,7 +542,7 @@ const LOCAL = {
     for (let off = 0; ; off += 60) { const c = await call('video_frames', { videoId: id, offset: off, limit: 60 }); frames.push(...c.frames); if (off + 60 >= c.total) break; }
     if (!frames.length) { await call('video_discard', { videoId: id }); throw new Error('no frames captured (nothing changed on screen?)'); }
     const fps = a.fps || 10, fmt = a.format || 'webm';
-    const sys = ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'].find(f => fs.existsSync(f));
+    const sys = ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', path.join(HOME, '.local/bin/ffmpeg')].find(f => fs.existsSync(f));
     const pw = (() => { try { const d = path.join(HOME, '.cache', 'ms-playwright'); const f = fs.readdirSync(d).filter(x => x.startsWith('ffmpeg-')).sort().pop(); return f && path.join(d, f, 'ffmpeg-linux'); } catch { return null; } })();
     const ff = sys || (fmt === 'webm' ? pw : null);
     if (!ff) throw new Error(`no ffmpeg able to make ${fmt}: install ffmpeg (sudo apt install ffmpeg) or use format webm`);
@@ -579,12 +590,26 @@ function normTarget(a) {
   return a;
 }
 
+// The extension remembers ONE last-used tab for everybody, so with two agents on a browser an omitted tabId could hit the
+// other agent's tab. Each server process therefore remembers its own.
+const TAB_TOOLS = new Set(TOOLS.filter(t => t[2].properties?.tabId).map(t => t[0]));
+let myTab = null;
 async function runTool(name, args) {
+  args = { ...(args || {}) };
+  if (TAB_TOOLS.has(name)) { if (args.tabId == null && myTab != null) args.tabId = myTab; else if (args.tabId != null) myTab = Number(args.tabId); }
+  const r = await runToolRaw(name, args);
+  if (name === 'browser_select' || (name === 'tab_close' && Number(args.tabId) === myTab)) myTab = null;
+  if ((name === 'tab_new' || name === 'tab_duplicate') && r?.tabId != null) myTab = r.tabId;
+  return r;
+}
+async function runToolRaw(name, args) {
   if (name === 'browsers_list') return describeBrowsers();
   if (name === 'browser_launch') return browserLaunch(args.kind);
   if (name === 'browser_shutdown') { const r = await browserShutdown(args.kind); if (selected && !(await call('browsers')).some(b => b.id === selected)) selected = null; return r; }
   if (name === 'browser_select') {
     const list = await call('browsers');
+    args = { ...args, browserId: args.browserId ?? args.id ?? args.name ?? args.browser ?? args.label };   // names agents commonly use
+    if (!args.browserId) throw new Error(`browserId is required. Connected: ${list.map(b => b.id + ' ' + b.name + (b.label ? ' (' + b.label + ')' : '')).join(', ') || 'none'}`);
     const q = String(args.browserId || '').toLowerCase().trim();
     let hit = list.find(b => b.id === args.browserId);
     if (!hit && q) { const m = list.filter(b => `${b.name} ${b.label || ''}`.toLowerCase().includes(q)); if (m.length === 1) hit = m[0];
@@ -616,7 +641,6 @@ function safeWritePath(p) {
   const abs = path.resolve(p.replace(/^~(?=$|\/)/, HOME));
   const rel = path.relative(HOME, abs);
   if (process.env.AGENT_BRIDGE_WRITE_ANY !== '1') {
-    if (rel.startsWith('..') && !abs.startsWith(os.tmpdir())) throw new Error(`refusing to save outside your home folder: ${abs}`);
     if (NO_WRITE.some(d => rel === d || rel.startsWith(d + '/'))) throw new Error(`refusing to save into a sensitive location: ${abs}`);
   }
   return abs;
@@ -676,7 +700,19 @@ const TERMS = new Map();   // id -> { session, pid, cwd }
 let termSeq = 0;
 const napMs = (ms) => new Promise(r => setTimeout(r, ms));
 const termCp = () => import('node:child_process');
+// Codex and Cline start MCP servers with a cleaned environment (no DISPLAY / XDG_*), which made terminal_open fail there
+// although the desktop is running. Take the missing variables from the user's systemd session.
+function desktopEnv() {
+  if (process.env.XDG_CURRENT_DESKTOP && (process.env.WAYLAND_DISPLAY || process.env.DISPLAY)) return;
+  try {
+    process.env.XDG_RUNTIME_DIR ||= `/run/user/${process.getuid()}`;
+    process.env.DBUS_SESSION_BUS_ADDRESS ||= `unix:path=${process.env.XDG_RUNTIME_DIR}/bus`;
+    const txt = execFileSyncTerm('systemctl', ['--user', 'show-environment'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    for (const l of txt.split('\n')) { const m = /^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_[A-Z_]+|KDE_[A-Z_]+|QT_[A-Z_]+|DESKTOP_SESSION)=(.*)$/.exec(l); if (m && !process.env[m[1]]) process.env[m[1]] = m[2]; }
+  } catch {}
+}
 function termRequireKDE() {
+  desktopEnv();
   if (!(process.env.XDG_CURRENT_DESKTOP || '').toUpperCase().includes('KDE'))
     throw new Error('terminal_* currently needs KDE Plasma with konsole + tmux + spectacle installed.');
 }
@@ -910,8 +946,11 @@ async function runToolPlus(name, args) {
   if (ZERO_TOOLS[name]) return ZERO_TOOLS[name](args);
   if (SOL_TOOLS[name]) return SOL_TOOLS[name](args);
   if (SUPER_TOOLS[name]) return JSON.stringify(await SUPER_TOOLS[name](args), null, 1);
+  if (name === 'usage_report') return JSON.stringify(usageReport(args), null, 1);
   if (name === 'lane_stats') return JSON.stringify(laneStats(), null, 1);
   if (LLM_TOOLS[name]) return LLM_TOOLS[name](args);
+  if (name === 'agent_restore' && /^s/.test(String(args.id ?? ''))) return teamRestore(args.id);
+  if (name === 'agent_stop' && /^s/.test(String(args.id ?? ''))) return delegateStop(String(args.id), ORCH_TOOLS.agent_stop);
   if (ORCH_TOOLS[name]) return ORCH_TOOLS[name](args);
   if (name === 'download' && args.savePath) { await autoSelect(); return downloadTo(args); }
   if (name === 'save_click') {
@@ -952,6 +991,17 @@ async function runToolPlus(name, args) {
   catch (e) {
     const m = String(e.message || e);
     if (/not found or stale/.test(m) && args.tabId != null) throw new Error(`${m.replace('; take a new snapshot', '')}: the page changed. Use the refs below.${await pageAfter(args.tabId)}`);
+    if (name === 'wait_for' && /^timed out after/.test(m)) {
+      // a page that keeps polling never goes network-idle: that is not a failure, the page is usable
+      const idleOnly = args.networkIdleMs && !['text', 'textGone', 'selector', 'selectorGone', 'urlContains'].some(k => args[k]);
+      const now = await pageAfter(args.tabId, 5000);
+      if (idleOnly) return `network still active after ${args.timeoutMs}ms (the page polls in the background); continuing.${now}`;
+      throw new Error(m.replace(/; the page may use different wording.*$/, '; the page may use different wording. Read it below instead of waiting again.') + now);
+    }
+    if (/^tab \d+ not found|^No tab with id/.test(m)) {
+      const tl = await call('tabs_list', {}, 10000).catch(() => null), tabs = Array.isArray(tl) ? tl : tl?.tabs;
+      throw new Error(`${m}: it was closed, or belongs to another browser. ${Array.isArray(tabs) ? (tabs.length ? 'Open agent tabs: ' + tabs.slice(0, 12).map(t => `${t.tabId} ${String(t.url || '').split(/[?#]/)[0].slice(0, 70)}`).join(' | ') : 'No agent tabs are open: use tab_new.') : 'Call tabs_list.'}`);
+    }
     if (isErrPage(m)) throw new Error('the browser shows an error page for this tab (site unreachable, blocked or a non-web link such as mailto:). Navigate to another URL.');
     throw e;
   }
@@ -986,6 +1036,7 @@ if (process.argv[2] === 'update') {
   } catch (e) { console.log(e.message); }
   process.exit(0);
 }
+if (process.argv[2] === 'usage') { console.log(JSON.stringify(usageReport({ days: process.argv[3] || 7 }), null, 1)); process.exit(0); }
 if (process.argv.includes('tools')) { console.log(ACTIVE_TOOLS.map(t => t[0]).join('\n')); console.log(`(${ACTIVE_TOOLS.length} of ${TOOLS.length} tools; AGENT_BRIDGE_TOOLSETS=${WANT.join(',')})`); process.exit(0); }
 
 // ---------- MCP stdio ----------
@@ -997,12 +1048,15 @@ process.stdout.on('error', (e) => { if (e?.code === 'EPIPE') process.exit(0); })
 process.on('unhandledRejection', (e) => { try { process.stderr.write(`[agent-bridge] unhandledRejection: ${e?.stack || e}\n`); } catch {} });
 process.on('uncaughtException', (e) => { if (e?.code === 'EPIPE') process.exit(0); try { process.stderr.write(`[agent-bridge] uncaughtException: ${e?.stack || e}\n`); } catch {} });
 const out = (m) => { try { process.stdout.write(JSON.stringify(m) + '\n'); } catch { /* client gone */ } };
+let clientName = 'unknown';
+const ALWAYS_LOAD = new Set(['delegate', 'delegate_result']);   // Claude Code hides MCP tools behind a search step; keep these two in view
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', async (line) => {
   let m; try { m = JSON.parse(line); } catch { return; }
   if (m.id === undefined) return; // notification
   const ok = (result) => out({ jsonrpc: '2.0', id: m.id, result });
   try {
+    if (m.method === 'initialize') clientName = String(m.params?.clientInfo?.name || 'unknown').slice(0, 40);
     if (m.method === 'initialize') return ok({
       protocolVersion: m.params?.protocolVersion || '2025-06-18',
       capabilities: { tools: {} },
@@ -1010,15 +1064,16 @@ rl.on('line', async (line) => {
       instructions: ROLE === 'orchestrator' ? ORCH_RULES : (KEEP_ORCH ? RULES : RULES.replace(/## Delegating to other agents[\s\S]*?(?=\n## |$)/, '## Delegation\n\nAgent/LLM delegation moved to the separate `orchestrator` MCP server (agent_run, llm_fanout, …).\n')),
     });
     if (m.method === 'ping') return ok({});
-    if (m.method === 'tools/list') return ok({ tools: ACTIVE_TOOLS.map(([name, description, inputSchema]) => ({ name, description, inputSchema })) });
+    if (m.method === 'tools/list') return ok({ tools: ACTIVE_TOOLS.map(([name, description, inputSchema]) => ({ name, description, inputSchema, ...(ALWAYS_LOAD.has(name) ? { _meta: { 'anthropic/alwaysLoad': true } } : {}) })) });
     if (m.method === 'tools/call') {
       const { name, arguments: args = {} } = m.params;
       if (!ACTIVE_TOOLS.find(t => t[0] === name)) return ok({ isError: true, content: [{ type: 'text', text: `unknown tool ${name}` }] });
+      const t0 = Date.now(), log = (okay, error) => logUse({ client: clientName, server: ROLE === 'orchestrator' ? 'orchestrator' : 'agent-bridge', tool: name, ok: okay, ms: Date.now() - t0, error });
       try {
-        const r = await runToolPlus(name, args);
+        const r = await runToolPlus(name, args); log(true);
         if (r && r.__image) return ok({ content: [{ type: 'image', data: r.data, mimeType: r.mimeType }, { type: 'text', text: r.note || '' }] });
-        return ok({ content: [{ type: 'text', text: typeof r === 'string' ? r : JSON.stringify(r, null, 1) }] });
-      } catch (e) { return ok({ isError: true, content: [{ type: 'text', text: String(e.message || e) }] }); }
+        return ok({ content: [{ type: 'text', text: typeof r === 'string' ? r : (JSON.stringify(r, null, 1) ?? 'done') }] });   // a tool with no result must still send text
+      } catch (e) { log(false, e?.message || e); return ok({ isError: true, content: [{ type: 'text', text: String(e.message || e) }] }); }
     }
     out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `method not found: ${m.method}` } });
   } catch (e) { out({ jsonrpc: '2.0', id: m.id, error: { code: -32603, message: String(e.message || e) } }); }

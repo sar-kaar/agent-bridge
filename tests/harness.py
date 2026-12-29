@@ -4,6 +4,8 @@ import json, subprocess, time, os, tempfile, http.server, threading, functools, 
 from playwright.sync_api import sync_playwright
 S = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(S)
 EXT = os.environ.get("AB_TEST_EXT") or os.path.expanduser("~/.local/share/agent-bridge/extension")
+# Playwright's own Chromium lives in ~/.cache and may be gone; the system Chromium works as well
+BROWSER = {"channel": "chromium"} if os.path.isdir(os.path.expanduser("~/.cache/ms-playwright")) else {"executable_path": shutil.which("chromium")}
 J = lambda txt: json.loads(txt.split("\n\n--- page")[0])   # JSON part of an action result
 
 @contextlib.contextmanager
@@ -15,7 +17,8 @@ def session(start_page, port=18999):
     with sync_playwright() as p:
         prof = tempfile.mkdtemp(prefix="agent-bridge-test-"); os.makedirs(prof + "/NativeMessagingHosts")
         shutil.copy(os.path.expanduser("~/.config/agent-bridge/com.agentbridge.pair.json"), prof + "/NativeMessagingHosts/")
-        ctx = p.chromium.launch_persistent_context(prof, headless=True, channel="chromium", args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
+        ctx = p.chromium.launch_persistent_context(prof, headless=True, **BROWSER, args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
+        global CTX; CTX = ctx   # for tests that need the extension itself
         ctx.on("page", lambda pg: pg.on("dialog", lambda d: None))   # leave dialogs to Agent Bridge (Playwright would auto-dismiss)
         try:
             env = {**os.environ, "AGENT_BRIDGE_OUT_DIR": S + "/out"}

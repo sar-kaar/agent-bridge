@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-orch-test-'));
 const BIN = path.join(T, 'bin'); fs.mkdirSync(BIN);
-process.env.AGENT_BRIDGE_JOBS_DIR = path.join(T, 'jobs');
+process.env.AGENT_BRIDGE_JOBS_DIR = path.join(T, 'jobs'); process.env.AGENT_BRIDGE_STATE_DIR = path.join(T, 'state');
 process.env.PATH = BIN + ':' + process.env.PATH;
 const CALLS = path.join(T, 'calls.log');
 
@@ -40,7 +40,7 @@ echo '{"type":"run_result","text":"The answer is 42."}'`);
 sh('clixad', `echo "Sorry, clixad is down due to high demand. Try again later."; exit 0`);
 
 const O = await import('../lib/orchestrator.mjs');
-const HEALTH = path.join(T, 'agent-health.json');
+const HEALTH = path.join(T, 'state', 'limits.json');
 const run = async (name, fn) => { fs.rmSync(HEALTH, { force: true }); try { await fn(); console.log('PASS', name); } catch (e) { console.log('FAIL', name, '\n', e); process.exitCode = 1; } };
 const proj = () => { const d = fs.mkdtempSync(path.join(T, 'proj-')); fs.writeFileSync(path.join(d, 'script.py'), "print('orig')\n"); fs.writeFileSync(path.join(d, 'SESSION-HANDOFF.md'), 'secret notes'); fs.writeFileSync(path.join(d, '.env'), 'KEY=1'); return d; };
 const jobId = (s) => s.match(/job (\d+)/)[1];

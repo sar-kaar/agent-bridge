@@ -262,3 +262,25 @@ Agents use **only browsers that have the Agent Bridge extension** (your Brave/Ch
 closes, the next call picks again automatically. The separate on-demand Chromium tools (`browser_launch`,
 `browser_shutdown`) are hidden unless `AGENT_BRIDGE_ALLOW_LAUNCH=1` is set in the agent's MCP env, and
 `scripts/register-agents.py` only adds the Playwright/DevTools servers with `--with-browser` / `--with-tor`.
+
+## Orchestrator: how every agent ends up using it
+
+- `scripts/register-agents.py` registers both servers in every installed agent and writes the "orchestrator first" rule
+  (`ORCHESTRATOR_RULE.md`) into their global instruction files. Re-run it after installing a new agent or editing the rule.
+- **Agent team (`team_run`, `lib/team.mjs`)**: manager (plain code) -> planner with 3 sub-planners -> workers in parallel, each
+  with only its own subtask, writing files and running commands in a sandbox -> reviewer with 3 sub-reviewers and a tester that
+  runs its own tests -> at most 3 revisions -> files copied to `cwd` (`agent_restore id=<team id>` undoes it) or escalation.
+  Every message is in `team_trace`. After every 5 runs the trainer adjusts role rules and model order (`team_config`, with
+  `rollback`); it cannot change the sandbox, the checks, privacy, paid lanes or the pass rule.
+- **Sandbox (`lib/sandbox.mjs`)**: bubblewrap, no home folder, empty environment, 2 GB memory, 256 processes. No network, or for
+  subtasks that must download, public web only through `lib/webproxy.mjs` (never localhost, LAN or Docker).
+- **Limits (`lib/limits.mjs`, `limits_status`)**: remembers across restarts why a lane, model or CLI agent is out and until when
+  (the stated reset time, or pauses growing from 1 hour to 7 days). Lanes are re-tested when due and return by themselves; a
+  changed key is tried at once; retired free models are replaced from the provider's live list; nearly used-up lanes are kept
+  in reserve; with every lane out, tasks wait up to 30 minutes and team runs can be resumed later.
+- `delegate` jobs run in a detached process (`lib/runner.mjs`): they survive the end of the agent's turn, and any agent can
+  read the result by id. `agent_stop id=s…` stops one.
+- State (jobs, tasks, lane scores, daily caps) is in `~/.local/state/agent-bridge`, not in `~/.cache`.
+- `agent-bridge usage [days]` or the `usage_report` tool shows which agent used what and what failed (no arguments are logged).
+- Workers get neither the orchestrator nor the browser (`AGENT_BRIDGE_WORKER_BROWSER=1` allows the browser).
+- Tests: `node tests/test_manager.mjs` (offline), `python3 tests/test_handoff.py` (browser).
