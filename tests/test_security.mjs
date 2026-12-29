@@ -91,12 +91,12 @@ await run('ioc_extract: defanged input, hashes, private vs public IPs, CVE/ATT&C
 
 await run('sec_scan: lists recipes, validates params, enforces scope, no option injection', async () => {
   assert.match(await secScan({}), /nmap_top[\s\S]*tshark_summary/);
-  await assert.rejects(secScan({ recipe: 'nmap_top', target: 'evil.com' }), /not in engagement "acme-h1" scope/);
-  await assert.rejects(secScan({ recipe: 'nmap_top', target: 'www.acme.com; rm -rf /' }), /not allowed/);
+  await assert.rejects(secScan({ recipe: 'nmap_top', target: 'evil.invalid' }), /not in engagement "acme-h1" scope/);
+  await assert.rejects(secScan({ recipe: 'nmap_top', target: 'www.acme.invalid; rm -rf /' }), /not allowed/);
   await assert.rejects(secScan({ recipe: 'nmap_top', target: '-iL/etc/passwd' }), /may not start with "-"/);
-  await assert.rejects(secScan({ recipe: 'nmap_top', target: 'www.acme.com', params: { extra: '1' } }), /unknown param/);
-  await assert.rejects(secScan({ recipe: 'nmap_top', target: 'www.acme.com', params: { top: '99999' } }), /not allowed/);
-  await assert.rejects(secScan({ recipe: 'ffuf_dir', target: 'https://www.acme.com/admin' }), /not allowed/);   // needs FUZZ
+  await assert.rejects(secScan({ recipe: 'nmap_top', target: 'www.acme.invalid', params: { extra: '1' } }), /unknown param/);
+  await assert.rejects(secScan({ recipe: 'nmap_top', target: 'www.acme.invalid', params: { top: '99999' } }), /not allowed/);
+  await assert.rejects(secScan({ recipe: 'ffuf_dir', target: 'https://www.acme.invalid/admin' }), /not allowed/);   // needs FUZZ
 });
 
 await run('sec_scan against an in-scope local target actually runs (nmap on 127.0.0.1)', async () => {
