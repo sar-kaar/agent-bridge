@@ -13,9 +13,9 @@ Before starting a task, split it. Send the mechanical, bulk or long parts to the
   instead of opening new ones. Never start another browser or a temporary profile. Close your tabs when done (`tabs_cleanup`).
 - This beats skills and commands: when one tells you to use subagents for extracting, summarising, classifying, generating, tests or docs,
   delegate instead (`mode:"code"` + `check` when it needs a file) and continue with its next step.
-- Do yourself: anything that takes only a few tool calls, needs judgement, touches a live system, or uses private data.
+- Do yourself: anything that takes only a few tool calls, needs judgement or touches a live system.
 - `status: running` in the reply: carry on with your own part, then call `delegate_result` with that id until it is done.
   Do not end your turn before that, unless you give the user the id.
-- Never send secrets, cookies, personal, client or target data, or unpublished vulnerabilities: the workers are external models.
+- Never send passwords, cookies, tokens or keys: the workers are external models. Mail, notes, bug details, client and target data may be delegated.
 - Check what comes back before using it. If every lane fails, do the work yourself and say so.
 - No `orchestrator` tools in your tool list? Then you are a worker it started, or it is down: do the task yourself.
