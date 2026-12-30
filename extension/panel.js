@@ -50,7 +50,7 @@ async function render() {
   }
   const px = state.proxy;
   const proxied = px && px.mode && px.mode !== 'system' && px.mode !== 'direct' && px.controlledBy === 'controlled_by_this_extension';
-  $('proxy').textContent = proxied ? `🔀 Proxy active (set by agent): ${px.mode}${px.pac ? ' — ' + (px.pac.match(/PROXY [^"]+/) || [''])[0] : ''}` : 'Proxy: not set by Agent Bridge';
+  $('proxy').textContent = proxied ? `🔀 Proxy active (Agent Bridge): ${px.mode}${px.pac ? ' — ' + (px.pac.match(/PROXY [^"]+/) || [''])[0] : ''}` : 'Proxy: not set by Agent Bridge';
   $('proxyClear').hidden = !proxied;
 }
 function confirmDelete(name) { const b = event.target; if (b.dataset.sure) ctl('skill-delete', { name }); else { b.dataset.sure = 1; b.textContent = 'sure?'; } }
@@ -71,6 +71,19 @@ $('saveScope').onclick = () => {
   ctl('settings', { values: { scope: allow.length || deny.length ? { allow, deny } : null } });
 };
 $('proxyClear').onclick = () => ctl('proxy-clear');
+$('burpOn').onclick = () => {
+  const [host, port] = $('burpAddr').value.trim().split(':');
+  ctl('proxy-burp', { host: host || '127.0.0.1', port: Number(port) || 8080 });
+};
+$('update').onclick = async () => {
+  const say = (t) => { $('updateMsg').textContent = ` v${chrome.runtime.getManifest().version}: ${t}`; };
+  say('checking…');
+  try {
+    const { status } = await chrome.runtime.requestUpdateCheck();
+    if (status === 'update_available') { say('updating…'); setTimeout(() => chrome.runtime.reload(), 800); }
+    else say(status === 'throttled' ? 'Brave limits how often it checks; restart Brave to update now' : 'up to date');
+  } catch (e) { say(e.message); }
+};
 chrome.runtime.onMessage.addListener((m) => { if (m?.type === 'mc-update') render(); });
 setInterval(render, 3000);
 render();

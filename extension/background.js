@@ -353,6 +353,11 @@ async function pickCustomOption(t, a, want) {
   for (let lvl = 0; lvl < path.length; lvl++) {
     const v = path[lvl], last = lvl === path.length - 1;
     o = await locate(v, lvl === 0);
+    if (!o.ref && !o.open && !seen.size && lvl === 0) {   // some widgets open only from the keyboard
+      await inPage(t, 'focus', tgt(target), fid).catch(() => {});
+      await HANDLERS.press_key({ tabId: t.id, key: 'ArrowDown' }).catch(() => {});
+      await sleep(300); o = await locate(v, true);
+    }
     if (!o.ref) throw new Error(o.open || seen.size ? `dropdown opened but no option like "${v}". Options seen: ${[...seen].slice(0, 40).join(' | ')}${path.length === 1 ? ' — for a nested list use "Category > Item"' : ''}` : 'clicked the dropdown but no option list appeared; take a snapshot and click the option directly');
     await HANDLERS.click({ tabId: t.id, frameId: fid, ref: o.ref }); picked.push(o.text);
     if (last && o.submenu && !o.exact) {   // matched a category, not the item itself: look inside it
@@ -869,7 +874,21 @@ const HANDLERS = {
   async file_upload(a) {
     const t = await resolveTab(a.tabId); await dbg(t.id);
     if (!a.files?.length) throw new Error('files: give at least one absolute path');
-    const info = await inPage(t, 'point', tgt(a), a.frameId);
+    let info;
+    try { info = await inPage(t, 'point', tgt(a), a.frameId); }
+    catch (e) {
+      if (a.frameId || !/type\s*=\s*["']?file/i.test(a.selector || '')) throw e;
+      const { root } = await cdp(t.id, 'DOM.getDocument', { depth: -1, pierce: true });
+      const found = [];
+      (function walk(n) {
+        const at = n.attributes || [];
+        if (n.nodeName === 'INPUT' && at.some((k, i) => i % 2 === 0 && k === 'type' && String(at[i + 1]).toLowerCase() === 'file')) found.push(n.backendNodeId);
+        for (const c of [...(n.children || []), ...(n.shadowRoots || []), ...(n.contentDocument ? [n.contentDocument] : [])]) walk(c);
+      })(root);
+      if (found.length !== 1) throw new Error(found.length ? `${e.message} (${found.length} file inputs are hidden in frames/shadow DOM: click the upload button by ref instead)` : `${e.message}: no file input on the page yet; call file_upload on the upload button or dropzone instead`);
+      await cdp(t.id, 'DOM.setFileInputFiles', { files: a.files, backendNodeId: found[0] });
+      return `attached ${a.files.length} file(s) to a file input found in a frame/shadow DOM`;
+    }
     const s = S(t.id);
     if (info.tag === 'INPUT' && info.type === 'file' && !a.frameId) {
       const objectId = await objectIdFor(t, a);

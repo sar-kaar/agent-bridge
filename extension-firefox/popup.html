@@ -26,6 +26,9 @@
   <section><h2>Tools agents can use here (<span id="ntools"></span>)</h2><div id="tools" class="mut"></div>
     <div class="mut" style="margin-top:4px">Chromium-only (need DevTools): network capture/replay/fuzz, file upload, video, emulation, sessions, PDF. Use browser_launch {kind:"tor"} for those over Tor.</div></section>
   <section><h2>Activity</h2><div id="log"></div></section>
+  <section id="burpSec"><h2>Burp proxy</h2><div id="burpState" class="mut"></div>
+    <div class="row"><input type="text" id="burpAddr" value="127.0.0.1:8080" style="width:140px"><button id="burpOn">Connect to Burp</button><button id="burpOff" hidden>Disconnect</button></div></section>
+  <section><h2>Add-on</h2><button id="reload">Reload add-on</button></section>
   <section><h2>Settings</h2>
     <label>Ask me before <select id="approvalMode"><option value="risky">risky actions (submit, pay, send, delete, POST…)</option><option value="all">every action</option><option value="off">nothing</option></select></label>
     <label><input type="checkbox" id="autopilot"> 🤖 Autopilot: never ask me (handoffs fail fast; scope still enforced)</label>

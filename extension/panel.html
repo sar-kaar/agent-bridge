@@ -82,7 +82,8 @@
       <textarea id="scopeDeny" style="height:36px"></textarea></label>
     <div class="row"><button id="saveScope">Save scope</button></div>
     <div id="proxy" class="mut" style="margin-top:8px"></div>
-    <div class="row"><button id="proxyClear" hidden>Clear proxy</button><a href="options.html" target="_blank"><button>Pairing / label…</button></a></div>
+    <div class="row"><input id="burpAddr" value="127.0.0.1:8080" size="16" title="Burp proxy listener"><button id="burpOn">Connect to Burp</button><button id="proxyClear" hidden>Disconnect proxy</button><a href="options.html" target="_blank"><button>Pairing / label…</button></a></div>
+    <div class="row"><button id="update">Check for update</button><span id="updateMsg" class="mut"></span></div>
   </section>
 <script src="panel.js"></script>
 </body>

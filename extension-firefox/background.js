@@ -247,6 +247,18 @@ function answer(id, value, note = '') {
   q.resolve({ approved: ['approve', 'done', 'yes'].includes(value), value, note }); refreshBadge(); return true;
 }
 
+// ----- Burp proxy, switched by the user from the popup. Never in Tor Browser: it would bypass Tor. -----
+let burp = null;
+browser.storage.local.get({ burp: null }).then(r => { burp = r.burp; applyBurp(); });
+const viaBurp = (d) => {
+  const h = new URL(d.url).hostname;
+  return h === 'localhost' || h === '127.0.0.1' ? { type: 'direct' } : { type: 'http', host: burp.host, port: burp.port };
+};
+function applyBurp() {   // listen only while on, so the browser's own proxy settings stay in charge otherwise
+  browser.proxy.onRequest.removeListener(viaBurp);
+  if (burp && host !== 'Tor Browser') browser.proxy.onRequest.addListener(viaBurp, { urls: ['<all_urls>'] });
+}
+
 // messages from overlays, picker and the popup (only from this extension)
 browser.runtime.onMessage.addListener((m, sender) => {
   if (sender.id !== browser.runtime.id || !m) return;
@@ -258,7 +270,7 @@ browser.runtime.onMessage.addListener((m, sender) => {
 async function popupState() {
   const c = await cfg(); const [active] = await browser.tabs.query({ active: true, currentWindow: true });
   return { tools: Object.keys(HANDLERS).filter(k => k !== 'profile_info' && k !== 'self_update').sort(), connected, lastError, host, version: VERSION, stopped: MC.stopped, settings: c, log: MC.log.slice(-60),
-    pending: [...MC.pending.values()].map(({ resolve, ...q }) => q), activeShared: active ? agentTabs.has(active.id) : false, activeId: active?.id,
+    pending: [...MC.pending.values()].map(({ resolve, ...q }) => q), activeShared: active ? agentTabs.has(active.id) : false, activeId: active?.id, burp,
     agentTabs: (await Promise.all([...agentTabs].map(id => browser.tabs.get(id).catch(() => null)))).filter(Boolean).map(t => ({ id: t.id, title: t.title })) };
 }
 async function popupControl(m) {
@@ -267,6 +279,7 @@ async function popupControl(m) {
   if (m.action === 'share') agentTabs.add(m.tabId);
   if (m.action === 'unshare') agentTabs.delete(m.tabId);
   if (m.action === 'settings') await browser.storage.local.set(m.values);
+  if (m.action === 'burp' && host !== 'Tor Browser') { burp = m.proxy; applyBurp(); await browser.storage.local.set({ burp }); mcLog(burp ? `proxy → ${burp.host}:${burp.port}` : 'proxy off', true, { kind: 'control', text: 'proxy' }); }
   refreshBadge(); return true;
 }
 
@@ -338,6 +351,10 @@ const HANDLERS = {
     await HANDLERS.click({ ...a, value: undefined, values: undefined });
     let o = { open: false };
     for (let i = 0; i < 16 && !o.ref; i++) { await sleep(250); o = await inPage(t, 'findOption', { value: want }, a.frameId); if (o.open && !o.ref && i >= 4) break; }
+    if (!o.ref && !o.open) { // some widgets open only from the keyboard
+      await inPage(t, 'key', { key: 'ArrowDown' }, a.frameId).catch(() => {});
+      for (let i = 0; i < 4 && !o.ref; i++) { await sleep(300); o = await inPage(t, 'findOption', { value: want }, a.frameId); }
+    }
     if (!o.ref && !o.open) { // some widgets filter as you type
       await HANDLERS.type({ tabId: t.id, frameId: a.frameId, text: String(want), clear: false }).catch(() => {});
       for (let i = 0; i < 8 && !o.ref; i++) { await sleep(300); o = await inPage(t, 'findOption', { value: want }, a.frameId); }

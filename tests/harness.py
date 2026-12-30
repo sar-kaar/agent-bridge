@@ -5,7 +5,8 @@ from playwright.sync_api import sync_playwright
 S = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(S)
 EXT = os.environ.get("AB_TEST_EXT") or os.path.expanduser("~/.local/share/agent-bridge/extension")
 # Playwright's own Chromium lives in ~/.cache and may be gone; the system Chromium works as well
-BROWSER = {"channel": "chromium"} if os.path.isdir(os.path.expanduser("~/.cache/ms-playwright")) else {"executable_path": shutil.which("chromium")}
+import glob
+BROWSER = {"channel": "chromium"} if glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome")) and not shutil.which("chromium") else {"executable_path": shutil.which("chromium")}
 J = lambda txt: json.loads(txt.split("\n\n--- page")[0])   # JSON part of an action result
 
 @contextlib.contextmanager

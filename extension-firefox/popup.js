@@ -28,6 +28,8 @@ async function render() {
   $('share').textContent = st.activeShared ? 'Stop sharing this tab' : 'Share this tab with agents';
   $('share').hidden = st.settings.allowAllTabs;
   $('tabs').textContent = st.agentTabs.length ? 'Agent tabs: ' + st.agentTabs.map(t => `${t.id} ${t.title}`).join(' · ') : '';
+  $('burpSec').hidden = st.host === 'Tor Browser'; $('burpOff').hidden = !st.burp;
+  $('burpState').textContent = st.burp ? `All traffic goes through ${st.burp.host}:${st.burp.port}` : 'Off';
   $('ntools').textContent = st.tools.length; $('tools').textContent = st.tools.join(' · ');
   $('log').replaceChildren(...st.log.map(e => el('div', { class: e.ok ? '' : 'err' }, `${e.t}  ${e.text}`)));
   if (document.activeElement?.id !== 'label') { $('label').value = st.settings.label; }
@@ -39,4 +41,7 @@ $('autopilot').onchange = () => ctl('settings', { values: { autopilot: $('autopi
 $('approvalMode').onchange = () => ctl('settings', { values: { approvalMode: $('approvalMode').value } });
 $('allowAll').onchange = () => ctl('settings', { values: { allowAllTabs: $('allowAll').checked } });
 $('label').onchange = () => ctl('settings', { values: { label: $('label').value.trim() } });
+$('burpOn').onclick = () => { const [host, port] = $('burpAddr').value.trim().split(':'); ctl('burp', { proxy: { host: host || '127.0.0.1', port: Number(port) || 8080 } }); };
+$('burpOff').onclick = () => ctl('burp', { proxy: null });
+$('reload').onclick = () => browser.runtime.reload();
 setInterval(render, 1500); render();

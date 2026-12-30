@@ -197,6 +197,7 @@ async function mcControl(m) {
     case 'rec-stop': await recStop(m.name, m.description); break;
     case 'skill-delete': { const s = (await chrome.storage.local.get({ skills: {} })).skills; delete s[m.name]; await chrome.storage.local.set({ skills: s }); MC_SKILL_CACHE = s; break; }
     case 'proxy-clear': await chrome.proxy.settings.clear({ scope: 'regular' }); mcLog({ kind: 'control', text: 'proxy cleared by user' }); break;
+    case 'proxy-burp': await proxySet({ host: m.host, port: m.port }); break;
     case 'clear-log': MC.log.length = 0; break;
   }
   badge(); mcBroadcast(); return true;
@@ -293,6 +294,16 @@ function toPlaywright(skill) {
 const fillVars = (v, vars) => typeof v === 'string' ? v.replace(/\{\{(\w+)\}\}/g, (_, k) => { if (!(k in vars)) throw new Error(`skill needs variable "${k}"`); return vars[k]; }) : v;
 
 // ----- proxy -----
+async function proxySet({ host = '127.0.0.1', port = 8080, scheme = 'PROXY', onlyDomains = [], bypass = ['localhost', '127.0.0.1'] }) {
+  const dom = onlyDomains.map(d => d.replace(/^\*\./, ''));
+  const pac = `function FindProxyForURL(url, host) {
+${bypass.map(b => `if (host === ${JSON.stringify(b)}) return "DIRECT";`).join('\n  ')}
+${dom.length ? `var d = ${JSON.stringify(dom)}; for (var i = 0; i < d.length; i++) if (host === d[i] || dnsDomainIs(host, "." + d[i])) return "${scheme} ${host}:${port}"; return "DIRECT";` : `return "${scheme} ${host}:${port}";`}
+}`;
+  await chrome.proxy.settings.set({ value: { mode: 'pac_script', pacScript: { data: pac } }, scope: 'regular' });
+  mcLog({ kind: 'proxy', text: `proxy → ${host}:${port}${dom.length ? ' for ' + dom.join(', ') : ' (all traffic)'}` });
+  return `this browser profile now sends ${dom.length ? dom.join(', ') + ' traffic' : 'ALL traffic'} through ${scheme} ${host}:${port}. Use proxy_clear to undo. (HTTPS needs the proxy's CA certificate trusted.)`;
+}
 async function proxyStatus() {
   try { const r = await chrome.proxy.settings.get({}); return { mode: r.value?.mode, controlledBy: r.levelOfControl, pac: r.value?.pacScript?.data ? r.value.pacScript.data.slice(0, 300) : undefined, rules: r.value?.rules }; }
   catch { return null; }
@@ -530,16 +541,7 @@ Object.assign(HANDLERS, {
   },
   async scope_check({ url }) { await assertScope(url); return 'in scope'; },
   async policy_check({ op, params = {} }) { return (await gate(op, params)) || 'allowed'; },
-  async proxy_set({ host = '127.0.0.1', port = 8080, scheme = 'PROXY', onlyDomains = [], bypass = ['localhost', '127.0.0.1'] }) {
-    const dom = onlyDomains.map(d => d.replace(/^\*\./, ''));
-    const pac = `function FindProxyForURL(url, host) {
-  ${bypass.map(b => `if (host === ${JSON.stringify(b)}) return "DIRECT";`).join('\n  ')}
-  ${dom.length ? `var d = ${JSON.stringify(dom)}; for (var i = 0; i < d.length; i++) if (host === d[i] || dnsDomainIs(host, "." + d[i])) return "${scheme} ${host}:${port}"; return "DIRECT";` : `return "${scheme} ${host}:${port}";`}
-}`;
-    await chrome.proxy.settings.set({ value: { mode: 'pac_script', pacScript: { data: pac } }, scope: 'regular' });
-    mcLog({ kind: 'proxy', text: `proxy → ${host}:${port}${dom.length ? ' for ' + dom.join(', ') : ' (all traffic)'}` });
-    return `this browser profile now sends ${dom.length ? dom.join(', ') + ' traffic' : 'ALL traffic'} through ${scheme} ${host}:${port}. Use proxy_clear to undo. (HTTPS needs the proxy's CA certificate trusted.)`;
-  },
+  async proxy_set(p) { return proxySet(p); },
   async proxy_clear() { await chrome.proxy.settings.clear({ scope: 'regular' }); mcLog({ kind: 'proxy', text: 'proxy cleared' }); return 'proxy cleared (direct connections)'; },
   async proxy_status() { return proxyStatus(); },
   async har_data({ tabId, includeBodies = false, filter, maxBodies = 100 }) {
